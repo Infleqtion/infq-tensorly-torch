@@ -889,6 +889,7 @@ def requested_parameters(config):
     if compression is None:
         # Plotting coordinate for an unconverted baseline, never a decomposition request.
         model_parameters["compression.weight_fraction"] = 1.0
+        run_parameters["compression.layer_compression_ratio"] = 1.0
     else:
         settings = list(compression["layers"].values())
         fraction = settings[0]["rank"]
@@ -897,6 +898,8 @@ def requested_parameters(config):
                         and s["factorization"] == settings[0]["factorization"] for s in settings)):
             model_parameters["compression.weight_fraction"] = fraction
             model_parameters["compression.layer_compression_ratio"] = fraction
+            # Run parameters are the columns shown in MLflow's experiment Runs table.
+            run_parameters["compression.layer_compression_ratio"] = fraction
     if compression is not None:
         layers = compression["layers"]
         model_parameters["implementation"] = compression["implementation"]
