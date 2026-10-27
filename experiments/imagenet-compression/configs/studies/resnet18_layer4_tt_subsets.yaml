@@ -1,0 +1,42 @@
+# One dense baseline, then every nonempty subset of the four layer4 main-path
+# convolutions at each shared TT weight-storage target: 1 + 15 * 8 = 121 cases.
+# Parent run in the quirc/model-compression MLflow experiment on Cheetah.
+schema_version: 1
+study_name: resnet18-layer4-tt-subsets-v1
+mode: layer4_tt_subset_sweep
+base_config: configs/resnet18_exploration_dense.yaml
+state_dir: ~/.local/state/tltorch-model-compression/optuna/resnet18-layer4-tt-subsets-v1
+trial_config_dir: configs/optuna/resnet18-layer4-tt-subsets-v1
+parent_run_id: 95cb22e97e5443cb95080c7d5c78ffd8
+enabled_layers:
+  - layer4.0.conv1
+  - layer4.0.conv2
+  - layer4.1.conv1
+  - layer4.1.conv2
+methods:
+  convolution: [Dense, TT]
+  linear: [Dense]
+storage_targets: [0.005, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]
+convolution_tucker_fixed_rank_modes: spatial
+classifier_tensorization:
+  in_tensorized_features: [8, 8, 8]
+  out_tensorized_features: [10, 10, 10]
+fitting: {}
+objectives:
+  - {name: top1_percent, direction: maximize}
+  - {name: parameter_count, direction: minimize}
+sampler:
+  name: TPE
+  seed: 20261026
+  n_startup_trials: 5
+  n_ei_candidates: 24
+  multivariate: false
+  group: false
+  constant_liar: false
+limits:
+  total_attempts: 121
+  per_trial_seconds: 1200
+  study_deadline_hours: 72
+  consecutive_candidate_failures: 5
+  workers: 1
+  shutdown_seconds: 120

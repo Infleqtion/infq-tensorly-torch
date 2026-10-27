@@ -160,11 +160,16 @@ def load_config(path):
     if (not isinstance(shape, list) or len(shape) != 4
             or any(type(n) is not int or n < 1 for n in shape) or shape[1] != 3):
         raise ValueError("timing.input_shape must be four positive integers [batch, 3, height, width]")
-    _keys(config["tracking"], ("uri", "workspace", "experiment_name", "run_name"), (), "tracking")
+    _keys(config["tracking"], ("uri", "workspace", "experiment_name", "run_name"),
+          ("parent_run_id",), "tracking")
     for key, value in config["tracking"].items():
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"tracking.{key} must be a nonempty string")
     validate_tracking_uri(config["tracking"]["uri"])
+    if "parent_run_id" in config["tracking"]:
+        parent = config["tracking"]["parent_run_id"]
+        if not re.fullmatch(r"[a-f0-9]{32}", parent):
+            raise ValueError("tracking.parent_run_id must be a 32-character lowercase MLflow run ID")
     return config, original
 
 
@@ -995,14 +1000,21 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
         experiment = mlflow.set_experiment(tracking["experiment_name"])
         experiment_id = experiment.experiment_id
         update_status(status, experiment_id=experiment_id)
+        if "parent_run_id" in tracking:
+            parent = mlflow.MlflowClient(tracking_uri=tracking["uri"]).get_run(tracking["parent_run_id"])
+            if parent.info.experiment_id != experiment_id:
+                raise ValueError("The configured parent run belongs to a different MLflow experiment")
         tags = {"tracking.workspace": tracking["workspace"], "git.branch": revision["branch"],
                 "git.commit": revision["commit"]}
-        with mlflow.start_run(experiment_id=experiment_id, run_name=tracking["run_name"], tags=tags) as run:
+        run_options = {"parent_run_id": tracking["parent_run_id"]} if "parent_run_id" in tracking else {}
+        with mlflow.start_run(experiment_id=experiment_id, run_name=tracking["run_name"],
+                              tags=tags, **run_options) as run:
             run_id = run.info.run_id
             try:
                 update_status(status, state="running", phase="early_uploads", run_id=run_id)
                 write_json(output / "run.json", {"workspace": tracking["workspace"],
                                                  "experiment_id": experiment_id, "run_id": run_id,
+                                                 **({"parent_run_id": tracking["parent_run_id"]} if "parent_run_id" in tracking else {}),
                                                  **configuration_hashes})
                 print(f"Starting MLflow workspace {tracking['workspace']}, experiment {experiment_id}, "
                       f"run {run_id}. Local output: {output}", flush=True)

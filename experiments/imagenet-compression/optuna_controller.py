@@ -40,6 +40,13 @@ RESNET18_TUCKER_LAYERS = (
     "layer4.0.conv1", "layer4.0.conv2", "layer4.0.downsample.0", "layer4.1.conv1", "layer4.1.conv2",
     "fc",
 )
+LAYER4_TT_LAYERS = ("layer4.0.conv1", "layer4.0.conv2", "layer4.1.conv1", "layer4.1.conv2")
+
+
+def tt_subset_cases(targets):
+    return [{"subset_mask": 0}, *(
+        {"subset_mask": mask, "storage_target": target}
+        for mask in range(1, 16) for target in targets)]
 
 
 def digest(data):
@@ -91,19 +98,28 @@ def load_study(path):
     required = ("schema_version", "study_name", "mode", "base_config", "state_dir", "trial_config_dir",
                 "enabled_layers", "methods", "storage_targets", "convolution_tucker_fixed_rank_modes",
                 "classifier_tensorization", "fitting", "objectives", "sampler", "limits")
-    runner._keys(definition, required, ("pilot_cases", "sweep_cases"), "study")
+    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "parent_run_id"), "study")
     if (type(definition["schema_version"]) is not int or definition["schema_version"] != 1
-            or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep")):
-        raise ValueError("Only schema_version 1 individual_pilot or uniform_tucker_sweep is implemented")
+            or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep", "layer4_tt_subset_sweep")):
+        raise ValueError("Only schema_version 1 individual_pilot, uniform_tucker_sweep, or layer4_tt_subset_sweep is implemented")
     uniform = definition["mode"] == "uniform_tucker_sweep"
-    case_key = "sweep_cases" if uniform else "pilot_cases"
-    runner._keys(definition, (*required, case_key), (), "study")
+    tt_subset = definition["mode"] == "layer4_tt_subset_sweep"
+    case_key = None if tt_subset else ("sweep_cases" if uniform else "pilot_cases")
+    runner._keys(definition, (*required, *((case_key,) if case_key else ())),
+                 ("parent_run_id",) if tt_subset else (), "study")
+    if tt_subset and definition.get("parent_run_id") is not None:
+        parent = definition["parent_run_id"]
+        if not isinstance(parent, str) or not re.fullmatch(r"[a-f0-9]{32}", parent):
+            raise ValueError("parent_run_id must be a 32-character lowercase MLflow run ID")
     if not isinstance(definition["study_name"], str) or not definition["study_name"].strip():
         raise ValueError("study_name must be nonempty")
     layers = definition["enabled_layers"]
     if not isinstance(layers, list) or not layers or any(not isinstance(n, str) or not n for n in layers) or len(set(layers)) != len(layers):
         raise ValueError("enabled_layers must contain distinct nonempty names in conversion order")
-    if uniform:
+    if tt_subset:
+        if layers != list(LAYER4_TT_LAYERS):
+            raise ValueError("TT subset sweep must select the four layer4 main-path convolutions in module order")
+    elif uniform:
         if layers != list(RESNET18_TUCKER_LAYERS):
             raise ValueError("Uniform Tucker sweep must select all 21 ResNet18 layers in the declared module order")
     else:
@@ -114,6 +130,8 @@ def load_study(path):
                         "linear": ["Dense", "CP", "Tucker", "BlockTT"]}
     if uniform:
         expected_methods = {"convolution": ["Dense", "Tucker"], "linear": ["Dense", "Tucker"]}
+    elif tt_subset:
+        expected_methods = {"convolution": ["Dense", "TT"], "linear": ["Dense"]}
     if definition["methods"] != expected_methods:
         raise ValueError("methods must declare the reviewed legal ordered choices for convolution and linear")
     targets = definition["storage_targets"]
@@ -121,6 +139,8 @@ def load_study(path):
         raise ValueError("storage_targets must be distinct floating-point fractions in (0, 1]")
     if uniform and canonical(targets) != canonical([0.90, 0.75, 0.50, 0.25]):
         raise ValueError("Uniform Tucker sweep targets must be [0.90, 0.75, 0.50, 0.25] in that order")
+    if tt_subset and canonical(targets) != canonical([0.005, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]):
+        raise ValueError("TT subset sweep targets must match the eight reviewed fractions")
     if definition["convolution_tucker_fixed_rank_modes"] != "spatial":
         raise ValueError("Convolution Tucker fixed_rank_modes must be spatial")
     tensorization = definition["classifier_tensorization"]
@@ -131,6 +151,8 @@ def load_study(path):
                         "Tucker": {"init": "svd", "n_iter_max": 25, "tol": 1e-4, "random_state": None}}
     if uniform:
         expected_fitting = {"Tucker": expected_fitting["Tucker"]}
+    elif tt_subset:
+        expected_fitting = {}
     if canonical(definition["fitting"]) != canonical(expected_fitting):
         raise ValueError("fitting must match the reviewed CP/Tucker controls")
     if definition["objectives"] != [{"name": "top1_percent", "direction": "maximize"},
@@ -147,8 +169,11 @@ def load_study(path):
         runner._integer(limits[name], 1, f"limits.{name}")
     if limits["workers"] != 1 or limits["shutdown_seconds"] > 120:
         raise ValueError("Only one worker and at most 120 shutdown seconds are supported")
-    cases = definition[case_key]
-    if uniform:
+    cases = definition[case_key] if case_key else tt_subset_cases(targets)
+    if tt_subset:
+        if limits["total_attempts"] != len(cases):
+            raise ValueError("TT subset sweep requires 121 total attempts")
+    elif uniform:
         expected_limits = {"total_attempts": 5, "per_trial_seconds": 1200, "study_deadline_hours": 4,
                            "consecutive_candidate_failures": 2, "workers": 1, "shutdown_seconds": 120}
         if limits != expected_limits:
@@ -199,6 +224,11 @@ def pilot_parameters(definition, case):
         if case["factorization"] != "Dense":
             params["weight_fraction"] = case["storage_target"]
         return params
+    if definition["mode"] == "layer4_tt_subset_sweep":
+        params = {"subset_mask": case["subset_mask"]}
+        if case["subset_mask"]:
+            params["weight_fraction"] = case["storage_target"]
+        return params
     params = {f"{name}.method": case["factorization"] if name == case["layer"] else "Dense"
               for name in definition["enabled_layers"]}
     if case["factorization"] != "Dense":
@@ -210,6 +240,13 @@ def suggest_layers(trial, definition):
     """Expand a fixed global sweep request or the existing conditional pilot choices."""
     layers = {}
     uniform = definition["mode"] == "uniform_tucker_sweep"
+    if definition["mode"] == "layer4_tt_subset_sweep":
+        mask = trial.suggest_categorical("subset_mask", list(range(16)))
+        if mask == 0:
+            return layers
+        target = trial.suggest_categorical("weight_fraction", definition["storage_targets"])
+        return {name: {"factorization": "TT", "rank": target}
+                for index, name in enumerate(definition["enabled_layers"]) if mask & (1 << index)}
     if uniform:
         method = trial.suggest_categorical("method", ["Dense", "Tucker"])
         if method == "Dense":
@@ -236,6 +273,8 @@ def render_config(context, layers, run_name):
     config = deepcopy(context["base_raw"])
     config["compression"] = {"implementation": "factorized", "layers": layers} if layers else None
     config["tracking"]["run_name"] = run_name
+    if context["definition"]["mode"] == "layer4_tt_subset_sweep" and context["definition"].get("parent_run_id"):
+        config["tracking"]["parent_run_id"] = context["definition"]["parent_run_id"]
     return yaml.safe_dump(config, sort_keys=False).encode()
 
 
@@ -387,7 +426,9 @@ def open_study(context, contract):
                                     directions=[o["direction"] for o in definition["objectives"]])
         study.set_metric_names([o["name"] for o in definition["objectives"]])
         study.set_user_attr("compatibility_sha256", digest(canonical(contract)))
-        cases = definition["sweep_cases"] if definition["mode"] == "uniform_tucker_sweep" else definition["pilot_cases"]
+        cases = (tt_subset_cases(definition["storage_targets"]) if definition["mode"] == "layer4_tt_subset_sweep"
+                 else definition["sweep_cases"] if definition["mode"] == "uniform_tucker_sweep"
+                 else definition["pilot_cases"])
         for case in cases:
             study.enqueue_trial(pilot_parameters(definition, case))
         now = time.time()
@@ -418,6 +459,9 @@ def reserve_attempt(context, trial, layers):
     run_name = f"{context['definition']['study_name']}-{trial.number:04d}"
     if context["definition"]["mode"] == "uniform_tucker_sweep":
         run_name += f"-tucker-{next(iter(layers.values()))['rank']:.2f}" if layers else "-dense"
+    elif context["definition"]["mode"] == "layer4_tt_subset_sweep":
+        mask = sum(1 << LAYER4_TT_LAYERS.index(name) for name in layers)
+        run_name += f"-tt-mask{mask:02d}-{next(iter(layers.values()))['rank']:g}" if layers else "-dense"
     contents = render_config(context, layers, run_name)
     with path.open("xb") as stream:
         stream.write(contents)
@@ -728,6 +772,8 @@ def collect_result(context, contract, record):
             raise RuntimeError(f"Inconsistent {name}")
     if run.get("workspace") != tracking["workspace"]:
         raise RuntimeError("Run workspace differs from the requested workspace")
+    if context["definition"]["mode"] == "layer4_tt_subset_sweep" and run.get("parent_run_id") != context["definition"]["parent_run_id"]:
+        raise RuntimeError("Saved child run does not name the reviewed parent run")
     for name in ("model_id", "model_uri"):
         if not receipt.get(name) or run.get("mlflow_model", {}).get(name) != receipt[name] or remote.get(name) != receipt[name]:
             raise RuntimeError(f"Inconsistent {name}")
@@ -767,16 +813,17 @@ def rank_signature(layers):
     signature = {}
     for name, options in layers.items():
         # Geometry is known for these pilot layers. Other enabled layers get no inferred signature.
-        if name not in ("layer4.0.conv2", "layer4.1.conv2", "fc"):
+        if name not in (*LAYER4_TT_LAYERS, "fc"):
             return None
         method, rank = options["factorization"], options["rank"]
-        shape = (10, 10, 10, 8, 8, 8) if name == "fc" else (512, 512, 3, 3)
+        shape = ((10, 10, 10, 8, 8, 8) if name == "fc" else
+                 (512, 256, 3, 3) if name == "layer4.0.conv1" else (512, 512, 3, 3))
         if method == "CP":
             actual = validate_cp_rank(shape, rank)
         elif method == "Tucker":
             actual = validate_tucker_rank(shape, rank, fixed_modes=None if name == "fc" else [2, 3])
         elif method == "TT":
-            actual = resolve_tt_rank((512, 3, 3, 512), rank)
+            actual = resolve_tt_rank((shape[1], 3, 3, shape[0]), rank)
         else:
             actual = validate_block_tt_rank(((10, 10, 10), (8, 8, 8)), rank)
         signature[name] = {"method": method, "rank": int(actual) if method == "CP" else [int(v) for v in actual]}
@@ -912,16 +959,20 @@ def reconcile(context, contract, study, metadata):
         complete_attempt(context, contract, study, optuna.trial.Trial(study, trial._trial_id), record, metadata)
 
 
-def run_controller(context):
+def run_controller(context, *, max_new_trials=None):
     """The study loop chooses, supervises, and collects; the runner performs all computation."""
     import optuna
     if os.environ.get("MLFLOW_RUN_ID"):
         raise ValueError("Unset MLFLOW_RUN_ID: each child must create its own run")
+    if context["definition"]["mode"] == "layer4_tt_subset_sweep" and not context["definition"].get("parent_run_id"):
+        raise ValueError("Set the reviewed MLflow parent_run_id before executing the TT subset study")
     with termination_signals() as termination, exclusive_locks(context):
         contract = compatibility(context)
         study, metadata = open_study(context, contract)
         reconcile(context, contract, study, metadata)
         limits = context["definition"]["limits"]
+        initial_asked = sum(t.state != optuna.trial.TrialState.WAITING
+                            for t in study.get_trials(deepcopy=False))
         while True:
             if termination["signal"] is not None:
                 raise KeyboardInterrupt(f"Controller received {termination['signal']}")
@@ -929,7 +980,8 @@ def run_controller(context):
                 raise RuntimeError(metadata["stopped_reason"])
             trials = study.get_trials(deepcopy=False)
             asked = sum(t.state != optuna.trial.TrialState.WAITING for t in trials)
-            if (asked >= limits["total_attempts"] or time.time() >= metadata["deadline"]
+            if ((max_new_trials is not None and asked - initial_asked >= max_new_trials)
+                    or asked >= limits["total_attempts"] or time.time() >= metadata["deadline"]
                     or metadata["consecutive_candidate_failures"] >= limits["consecutive_candidate_failures"]
                     or not any(t.state == optuna.trial.TrialState.WAITING for t in trials)):
                 break
@@ -1013,8 +1065,11 @@ def main(argv=None):
     parser.add_argument("--study", type=Path, required=True)
     parser.add_argument("--resume", action="store_true", help="Continue existing compatible state within its original budget")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--max-new-trials", type=int, help="Stop after this many newly asked trials; resume later")
     args = parser.parse_args(argv)
     try:
+        if args.max_new_trials is not None and (args.max_new_trials < 1 or args.dry_run):
+            raise ValueError("--max-new-trials must be positive and requires real execution")
         context = load_study(args.study)
         if args.dry_run:
             print(json.dumps({"study": context["definition"], "base_config": str(context["base_path"]),
@@ -1026,7 +1081,7 @@ def main(argv=None):
                 raise ValueError("Study already exists; use --resume to retain its original budget and deadline")
             if args.resume and not exists:
                 raise ValueError("--resume requires an existing study; refusing to create a replacement")
-            print(json.dumps(run_controller(context), indent=2))
+            print(json.dumps(run_controller(context, max_new_trials=args.max_new_trials), indent=2))
         return 0
     except (Exception, KeyboardInterrupt) as error:
         print(f"Controller stopped ({type(error).__name__}): {error}", file=sys.stderr)
