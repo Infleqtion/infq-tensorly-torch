@@ -1,0 +1,39 @@
+model: torchvision.resnet18
+weights: ResNet18_Weights.IMAGENET1K_V1
+cache:
+  torch_home: ~/.cache/tltorch-model-compression/torch
+data:
+  raw_dir: data/raw/imagenetv2
+  manifest: data/processed/imagenetv2/exploration.json
+runtime:
+  seed: 2026
+  device: cuda:0
+  dtype: float32
+  batch_size: 16
+  workers: 0
+  threads: 4
+timing:
+  seed: 2027
+  input_shape:
+  - 1
+  - 3
+  - 224
+  - 224
+  warmup: 20
+  repeats: 100
+tracking:
+  uri: http://127.0.0.1:9361
+  workspace: quirc
+  experiment_name: model-compression
+  run_name: resnet18-layer4-tt-subsets-v1-0067-tt-mask09-0.1
+  parent_run_id: 95cb22e97e5443cb95080c7d5c78ffd8
+output_root: results/runs
+compression:
+  implementation: factorized
+  layers:
+    layer4.0.conv1:
+      factorization: TT
+      rank: 0.1
+    layer4.1.conv2:
+      factorization: TT
+      rank: 0.1
