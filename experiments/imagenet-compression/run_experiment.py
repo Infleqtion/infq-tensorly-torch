@@ -854,7 +854,8 @@ def comparison_rows(observations, report):
 
 def single_model_row(variant, measurement):
     """Keep one model's measurements in a flat CSV row, without cross-run differences."""
-    row = {"variant": variant, **measurement["accuracy"], **measurement["storage"]}
+    row = {"variant": variant, **measurement["accuracy"], **measurement["storage"],
+           "total_compression_factor": measurement["total_compression_factor"]}
     row.update({f"latency_{key}": value for key, value in measurement["latency"].items() if key != "samples_ms"})
     if "conversion_seconds" in measurement:
         row["conversion_seconds"] = measurement["conversion_seconds"]
@@ -864,9 +865,11 @@ def single_model_row(variant, measurement):
 
 def single_model_table(row):
     """Show the selected model's accuracy, storage, and latency without a baseline row."""
-    headings = ["Model", "Top-1 %", "Top-5 %", "Mean cross-entropy", "Parameters", "Param MiB", "Buffer bytes", "Latency ms [p25, p75]"]
+    headings = ["Model", "Top-1 %", "Top-5 %", "Mean cross-entropy", "Parameters",
+                "Total compression factor", "Param MiB", "Buffer bytes", "Latency ms [p25, p75]"]
     values = [row["variant"], f"{row['top1_percent']:.2f}", f"{row['top5_percent']:.2f}",
               f"{row['cross_entropy_mean']:.6f}", str(row["parameter_count"]),
+              f"{row['total_compression_factor']:.3f}",
               f"{row['parameter_bytes'] / 2**20:.2f}", str(row["buffer_bytes"]),
               f"{row['latency_median_ms']:.2f} [{row['latency_p25_ms']:.2f}, {row['latency_p75_ms']:.2f}]"]
     return "\n".join((" | ".join(headings), " | ".join("---" for _ in headings), " | ".join(values)))
@@ -893,6 +896,7 @@ def requested_parameters(config):
                 and all(type(s["rank"]) is float and s["rank"] == fraction
                         and s["factorization"] == settings[0]["factorization"] for s in settings)):
             model_parameters["compression.weight_fraction"] = fraction
+            model_parameters["compression.layer_compression_ratio"] = fraction
     if compression is not None:
         layers = compression["layers"]
         model_parameters["implementation"] = compression["implementation"]
@@ -913,12 +917,13 @@ def requested_parameters(config):
 
 
 def log_model_metrics(row, run_id, model_id):
-    """Associate eight absolute metrics with this model; conversion time stays run-only."""
+    """Associate absolute metrics with this model; conversion time stays run-only."""
     import mlflow
     from mlflow.entities import Metric
 
     absolute_metrics = ("top1_percent", "top5_percent", "cross_entropy_mean", "parameter_count",
-                        "parameter_bytes", "latency_median_ms", "latency_p25_ms", "latency_p75_ms")
+                        "parameter_bytes", "total_compression_factor", "latency_median_ms",
+                        "latency_p25_ms", "latency_p75_ms")
     timestamp = int(time.time() * 1000)
     metrics = [Metric(key, float(row[key]), timestamp, 0, model_id=model_id, run_id=run_id)
                for key in absolute_metrics if math.isfinite(row[key])]
@@ -1056,6 +1061,9 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
                 else:
                     # Reuse the library's tensor accounting without copying or converting dense models.
                     storage = _measure_storage([model])
+                original_parameter_count = (report["model"]["original"]["parameter_count"]
+                                            if report is not None else storage["parameter_count"])
+                total_compression_factor = original_parameter_count / storage["parameter_count"]
 
                 update_status(status, phase="measurement")
                 batches = make_loader(config["data"]["raw_dir"], manifest, preprocessing,
@@ -1067,7 +1075,8 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
                 update_status(status, phase="timing")
                 latency = measure_latency(model, inputs, warmup=timing["warmup"], repeats=timing["repeats"])
                 update_status(status, phase="measurement")
-                measurement = {"accuracy": accuracy, "latency": latency, "storage": storage}
+                measurement = {"accuracy": accuracy, "latency": latency, "storage": storage,
+                               "total_compression_factor": total_compression_factor}
                 if model_fingerprint(source) != original_state:
                     raise RuntimeError("Evaluation changed pretrained source parameters or buffers")
                 if conversion_seconds is not None:
