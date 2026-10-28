@@ -1,0 +1,348 @@
+schema_version: 1
+study_name: wide-resnet101-2-tt-aggressive-v1
+mode: joint_tt_sweep
+base_config: configs/wide_resnet101_2_tt_aggressive_dense.yaml
+state_dir: ~/.local/state/tltorch-model-compression/optuna/wide-resnet101-2-tt-aggressive-v1
+trial_config_dir: configs/optuna/wide-resnet101-2-tt-aggressive-v1
+enabled_layers:
+- layer3.0.conv2
+- layer3.1.conv2
+- layer3.2.conv2
+- layer3.3.conv2
+- layer3.4.conv2
+- layer3.5.conv2
+- layer3.6.conv2
+- layer3.7.conv2
+- layer3.8.conv2
+- layer3.9.conv2
+- layer3.10.conv2
+- layer3.11.conv2
+- layer3.12.conv2
+- layer3.13.conv2
+- layer3.14.conv2
+- layer3.15.conv2
+- layer3.16.conv2
+- layer3.17.conv2
+- layer3.18.conv2
+- layer3.19.conv2
+- layer3.20.conv2
+- layer3.21.conv2
+- layer3.22.conv2
+- layer4.0.conv2
+- layer4.1.conv2
+- layer4.2.conv2
+methods:
+  convolution:
+  - Dense
+  - TT
+  linear:
+  - Dense
+storage_targets:
+- 0.1978154576
+- 0.2317415361
+- 0.2706802442
+- 0.2967231864
+- 0.3170691432
+- 0.3617637274
+- 0.4060203663
+- 0.4237786521
+- 0.47887392
+- 0.5
+- 0.5426455911
+- 0.560936592
+- 0.71831088
+convolution_tucker_fixed_rank_modes: spatial
+classifier_tensorization:
+  in_tensorized_features:
+  - 8
+  - 16
+  - 16
+  out_tensorized_features:
+  - 10
+  - 10
+  - 10
+fitting: {}
+objectives:
+- name: top1_percent
+  direction: maximize
+- name: parameter_count
+  direction: minimize
+sampler:
+  name: TPE
+  seed: 20261026
+  n_startup_trials: 5
+  n_ei_candidates: 24
+  multivariate: false
+  group: false
+  constant_liar: false
+limits:
+  total_attempts: 10
+  per_trial_seconds: 3600
+  study_deadline_hours: 12
+  consecutive_candidate_failures: 2
+  workers: 1
+  shutdown_seconds: 120
+joint_cases:
+- name: dense
+  weight_fractions: {}
+- name: uniform-1.4x
+  target_total_compression: 1.4
+  weight_fractions:
+    layer3.0.conv2: 0.560936592
+    layer3.1.conv2: 0.560936592
+    layer3.2.conv2: 0.560936592
+    layer3.3.conv2: 0.560936592
+    layer3.4.conv2: 0.560936592
+    layer3.5.conv2: 0.560936592
+    layer3.6.conv2: 0.560936592
+    layer3.7.conv2: 0.560936592
+    layer3.8.conv2: 0.560936592
+    layer3.9.conv2: 0.560936592
+    layer3.10.conv2: 0.560936592
+    layer3.11.conv2: 0.560936592
+    layer3.12.conv2: 0.560936592
+    layer3.13.conv2: 0.560936592
+    layer3.14.conv2: 0.560936592
+    layer3.15.conv2: 0.560936592
+    layer3.16.conv2: 0.560936592
+    layer3.17.conv2: 0.560936592
+    layer3.18.conv2: 0.560936592
+    layer3.19.conv2: 0.560936592
+    layer3.20.conv2: 0.560936592
+    layer3.21.conv2: 0.560936592
+    layer3.22.conv2: 0.560936592
+    layer4.0.conv2: 0.560936592
+    layer4.1.conv2: 0.560936592
+    layer4.2.conv2: 0.560936592
+- name: protect-stage4-1.4x
+  target_total_compression: 1.4
+  weight_fractions:
+    layer3.0.conv2: 0.47887392
+    layer3.1.conv2: 0.47887392
+    layer3.2.conv2: 0.47887392
+    layer3.3.conv2: 0.47887392
+    layer3.4.conv2: 0.47887392
+    layer3.5.conv2: 0.47887392
+    layer3.6.conv2: 0.47887392
+    layer3.7.conv2: 0.47887392
+    layer3.8.conv2: 0.47887392
+    layer3.9.conv2: 0.47887392
+    layer3.10.conv2: 0.47887392
+    layer3.11.conv2: 0.47887392
+    layer3.12.conv2: 0.47887392
+    layer3.13.conv2: 0.47887392
+    layer3.14.conv2: 0.47887392
+    layer3.15.conv2: 0.47887392
+    layer3.16.conv2: 0.47887392
+    layer3.17.conv2: 0.47887392
+    layer3.18.conv2: 0.47887392
+    layer3.19.conv2: 0.47887392
+    layer3.20.conv2: 0.47887392
+    layer3.21.conv2: 0.47887392
+    layer3.22.conv2: 0.47887392
+    layer4.0.conv2: 0.71831088
+    layer4.1.conv2: 0.71831088
+    layer4.2.conv2: 0.71831088
+- name: uniform-2.0x
+  target_total_compression: 2.0
+  weight_fractions:
+    layer3.0.conv2: 0.2317415361
+    layer3.1.conv2: 0.2317415361
+    layer3.2.conv2: 0.2317415361
+    layer3.3.conv2: 0.2317415361
+    layer3.4.conv2: 0.2317415361
+    layer3.5.conv2: 0.2317415361
+    layer3.6.conv2: 0.2317415361
+    layer3.7.conv2: 0.2317415361
+    layer3.8.conv2: 0.2317415361
+    layer3.9.conv2: 0.2317415361
+    layer3.10.conv2: 0.2317415361
+    layer3.11.conv2: 0.2317415361
+    layer3.12.conv2: 0.2317415361
+    layer3.13.conv2: 0.2317415361
+    layer3.14.conv2: 0.2317415361
+    layer3.15.conv2: 0.2317415361
+    layer3.16.conv2: 0.2317415361
+    layer3.17.conv2: 0.2317415361
+    layer3.18.conv2: 0.2317415361
+    layer3.19.conv2: 0.2317415361
+    layer3.20.conv2: 0.2317415361
+    layer3.21.conv2: 0.2317415361
+    layer3.22.conv2: 0.2317415361
+    layer4.0.conv2: 0.2317415361
+    layer4.1.conv2: 0.2317415361
+    layer4.2.conv2: 0.2317415361
+- name: protect-stage4-2.0x
+  target_total_compression: 2.0
+  weight_fractions:
+    layer3.0.conv2: 0.1978154576
+    layer3.1.conv2: 0.1978154576
+    layer3.2.conv2: 0.1978154576
+    layer3.3.conv2: 0.1978154576
+    layer3.4.conv2: 0.1978154576
+    layer3.5.conv2: 0.1978154576
+    layer3.6.conv2: 0.1978154576
+    layer3.7.conv2: 0.1978154576
+    layer3.8.conv2: 0.1978154576
+    layer3.9.conv2: 0.1978154576
+    layer3.10.conv2: 0.1978154576
+    layer3.11.conv2: 0.1978154576
+    layer3.12.conv2: 0.1978154576
+    layer3.13.conv2: 0.1978154576
+    layer3.14.conv2: 0.1978154576
+    layer3.15.conv2: 0.1978154576
+    layer3.16.conv2: 0.1978154576
+    layer3.17.conv2: 0.1978154576
+    layer3.18.conv2: 0.1978154576
+    layer3.19.conv2: 0.1978154576
+    layer3.20.conv2: 0.1978154576
+    layer3.21.conv2: 0.1978154576
+    layer3.22.conv2: 0.1978154576
+    layer4.0.conv2: 0.2967231864
+    layer4.1.conv2: 0.2967231864
+    layer4.2.conv2: 0.2967231864
+- name: uniform-half-weights
+  target_total_compression: 1.4823883034145728
+  weight_fractions:
+    layer3.0.conv2: 0.5
+    layer3.1.conv2: 0.5
+    layer3.2.conv2: 0.5
+    layer3.3.conv2: 0.5
+    layer3.4.conv2: 0.5
+    layer3.5.conv2: 0.5
+    layer3.6.conv2: 0.5
+    layer3.7.conv2: 0.5
+    layer3.8.conv2: 0.5
+    layer3.9.conv2: 0.5
+    layer3.10.conv2: 0.5
+    layer3.11.conv2: 0.5
+    layer3.12.conv2: 0.5
+    layer3.13.conv2: 0.5
+    layer3.14.conv2: 0.5
+    layer3.15.conv2: 0.5
+    layer3.16.conv2: 0.5
+    layer3.17.conv2: 0.5
+    layer3.18.conv2: 0.5
+    layer3.19.conv2: 0.5
+    layer3.20.conv2: 0.5
+    layer3.21.conv2: 0.5
+    layer3.22.conv2: 0.5
+    layer4.0.conv2: 0.5
+    layer4.1.conv2: 0.5
+    layer4.2.conv2: 0.5
+- name: uniform-1.6x
+  target_total_compression: 1.6
+  weight_fractions:
+    layer3.0.conv2: 0.4237786521
+    layer3.1.conv2: 0.4237786521
+    layer3.2.conv2: 0.4237786521
+    layer3.3.conv2: 0.4237786521
+    layer3.4.conv2: 0.4237786521
+    layer3.5.conv2: 0.4237786521
+    layer3.6.conv2: 0.4237786521
+    layer3.7.conv2: 0.4237786521
+    layer3.8.conv2: 0.4237786521
+    layer3.9.conv2: 0.4237786521
+    layer3.10.conv2: 0.4237786521
+    layer3.11.conv2: 0.4237786521
+    layer3.12.conv2: 0.4237786521
+    layer3.13.conv2: 0.4237786521
+    layer3.14.conv2: 0.4237786521
+    layer3.15.conv2: 0.4237786521
+    layer3.16.conv2: 0.4237786521
+    layer3.17.conv2: 0.4237786521
+    layer3.18.conv2: 0.4237786521
+    layer3.19.conv2: 0.4237786521
+    layer3.20.conv2: 0.4237786521
+    layer3.21.conv2: 0.4237786521
+    layer3.22.conv2: 0.4237786521
+    layer4.0.conv2: 0.4237786521
+    layer4.1.conv2: 0.4237786521
+    layer4.2.conv2: 0.4237786521
+- name: protect-stage4-1.6x
+  target_total_compression: 1.6
+  weight_fractions:
+    layer3.0.conv2: 0.3617637274
+    layer3.1.conv2: 0.3617637274
+    layer3.2.conv2: 0.3617637274
+    layer3.3.conv2: 0.3617637274
+    layer3.4.conv2: 0.3617637274
+    layer3.5.conv2: 0.3617637274
+    layer3.6.conv2: 0.3617637274
+    layer3.7.conv2: 0.3617637274
+    layer3.8.conv2: 0.3617637274
+    layer3.9.conv2: 0.3617637274
+    layer3.10.conv2: 0.3617637274
+    layer3.11.conv2: 0.3617637274
+    layer3.12.conv2: 0.3617637274
+    layer3.13.conv2: 0.3617637274
+    layer3.14.conv2: 0.3617637274
+    layer3.15.conv2: 0.3617637274
+    layer3.16.conv2: 0.3617637274
+    layer3.17.conv2: 0.3617637274
+    layer3.18.conv2: 0.3617637274
+    layer3.19.conv2: 0.3617637274
+    layer3.20.conv2: 0.3617637274
+    layer3.21.conv2: 0.3617637274
+    layer3.22.conv2: 0.3617637274
+    layer4.0.conv2: 0.5426455911
+    layer4.1.conv2: 0.5426455911
+    layer4.2.conv2: 0.5426455911
+- name: uniform-1.8x
+  target_total_compression: 1.8
+  weight_fractions:
+    layer3.0.conv2: 0.3170691432
+    layer3.1.conv2: 0.3170691432
+    layer3.2.conv2: 0.3170691432
+    layer3.3.conv2: 0.3170691432
+    layer3.4.conv2: 0.3170691432
+    layer3.5.conv2: 0.3170691432
+    layer3.6.conv2: 0.3170691432
+    layer3.7.conv2: 0.3170691432
+    layer3.8.conv2: 0.3170691432
+    layer3.9.conv2: 0.3170691432
+    layer3.10.conv2: 0.3170691432
+    layer3.11.conv2: 0.3170691432
+    layer3.12.conv2: 0.3170691432
+    layer3.13.conv2: 0.3170691432
+    layer3.14.conv2: 0.3170691432
+    layer3.15.conv2: 0.3170691432
+    layer3.16.conv2: 0.3170691432
+    layer3.17.conv2: 0.3170691432
+    layer3.18.conv2: 0.3170691432
+    layer3.19.conv2: 0.3170691432
+    layer3.20.conv2: 0.3170691432
+    layer3.21.conv2: 0.3170691432
+    layer3.22.conv2: 0.3170691432
+    layer4.0.conv2: 0.3170691432
+    layer4.1.conv2: 0.3170691432
+    layer4.2.conv2: 0.3170691432
+- name: protect-stage4-1.8x
+  target_total_compression: 1.8
+  weight_fractions:
+    layer3.0.conv2: 0.2706802442
+    layer3.1.conv2: 0.2706802442
+    layer3.2.conv2: 0.2706802442
+    layer3.3.conv2: 0.2706802442
+    layer3.4.conv2: 0.2706802442
+    layer3.5.conv2: 0.2706802442
+    layer3.6.conv2: 0.2706802442
+    layer3.7.conv2: 0.2706802442
+    layer3.8.conv2: 0.2706802442
+    layer3.9.conv2: 0.2706802442
+    layer3.10.conv2: 0.2706802442
+    layer3.11.conv2: 0.2706802442
+    layer3.12.conv2: 0.2706802442
+    layer3.13.conv2: 0.2706802442
+    layer3.14.conv2: 0.2706802442
+    layer3.15.conv2: 0.2706802442
+    layer3.16.conv2: 0.2706802442
+    layer3.17.conv2: 0.2706802442
+    layer3.18.conv2: 0.2706802442
+    layer3.19.conv2: 0.2706802442
+    layer3.20.conv2: 0.2706802442
+    layer3.21.conv2: 0.2706802442
+    layer3.22.conv2: 0.2706802442
+    layer4.0.conv2: 0.4060203663
+    layer4.1.conv2: 0.4060203663
+    layer4.2.conv2: 0.4060203663
