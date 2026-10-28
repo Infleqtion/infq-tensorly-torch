@@ -113,6 +113,15 @@ def load_study(path):
             raise ValueError("parent_run_id must be a 32-character lowercase MLflow run ID")
     if not isinstance(definition["study_name"], str) or not definition["study_name"].strip():
         raise ValueError("study_name must be nonempty")
+    base_path = runner.experiment_path(definition["base_config"])
+    inputs.configuration_files(root, experiment, [base_path])
+    base, _ = runner.load_config(base_path)
+    if base.get("compression") is not None:
+        raise ValueError("base_config must describe the dense single-model execution")
+    model = base["model"]
+    inventory = runner.model_layer_shapes(model)
+    if (uniform or tt_subset) and model != "torchvision.resnet18":
+        raise ValueError("Historical uniform/subset sweeps require torchvision.resnet18; use individual_pilot for other models")
     layers = definition["enabled_layers"]
     if not isinstance(layers, list) or not layers or any(not isinstance(n, str) or not n for n in layers) or len(set(layers)) != len(layers):
         raise ValueError("enabled_layers must contain distinct nonempty names in conversion order")
@@ -124,8 +133,9 @@ def load_study(path):
             raise ValueError("Uniform Tucker sweep must select all 21 ResNet18 layers in the declared module order")
     else:
         for name in layers:
-            if name != "fc" and not (re.fullmatch(r"layer[1-4]\.[01]\.conv[12]", name)):
-                raise ValueError(f"Declare a supported ResNet18 convolution name or fc: {name}")
+            if name not in inventory:
+                label = "ResNet18" if model == "torchvision.resnet18" else model
+                raise ValueError(f"Declare a supported {label} convolution name or fc: {name}")
     expected_methods = {"convolution": ["Dense", "CP", "Tucker", "TT"],
                         "linear": ["Dense", "CP", "Tucker", "BlockTT"]}
     if uniform:
@@ -144,8 +154,15 @@ def load_study(path):
     if definition["convolution_tucker_fixed_rank_modes"] != "spatial":
         raise ValueError("Convolution Tucker fixed_rank_modes must be spatial")
     tensorization = definition["classifier_tensorization"]
-    if tensorization != {"in_tensorized_features": [8, 8, 8], "out_tensorized_features": [10, 10, 10]}:
-        raise ValueError("Classifier tensorization must preserve the reviewed 512-to-1000 geometry")
+    runner._keys(tensorization, ("in_tensorized_features", "out_tensorized_features"), (), "classifier_tensorization")
+    for key, size in (("in_tensorized_features", inventory["fc"][1]),
+                      ("out_tensorized_features", inventory["fc"][0])):
+        modes = tensorization[key]
+        if (not isinstance(modes, list) or not modes
+                or any(type(n) is not int or n < 1 for n in modes) or math.prod(modes) != size):
+            raise ValueError(f"classifier_tensorization.{key} must contain positive integers with product {size}")
+    if len(tensorization["in_tensorized_features"]) != len(tensorization["out_tensorized_features"]):
+        raise ValueError("Classifier input and output tensorizations must have the same number of modes")
     expected_fitting = {"CP": {"init": "random", "n_iter_max": 20, "tol": 1e-8,
                                "random_state": 0, "l2_reg": 1e-5},
                         "Tucker": {"init": "svd", "n_iter_max": 25, "tol": 1e-4, "random_state": None}}
@@ -193,11 +210,6 @@ def load_study(path):
                     raise ValueError("Dense pilot case has layer null and no storage target")
             elif name not in layers or method not in expected_methods[layer_type(name)] or type(case.get("storage_target")) is not float or case["storage_target"] not in targets:
                 raise ValueError("Pilot case must name an enabled layer, legal method, and floating target")
-    base_path = runner.experiment_path(definition["base_config"])
-    inputs.configuration_files(root, experiment, [base_path])
-    base, _ = runner.load_config(base_path)
-    if base.get("compression") is not None:
-        raise ValueError("base_config must describe the dense single-model execution")
     exploration = runner.experiment_path("data/processed/imagenetv2/exploration.json")
     if Path(base["data"]["manifest"]) != exploration:
         raise ValueError("Controller studies may use only the exploration manifest")
@@ -338,7 +350,7 @@ def compatibility(context):
     old_hub = torch.hub._hub_dir
     try:
         cache = runner.configure_weight_cache(base)
-        _, weights = runner.cached_weights()
+        _, weights = runner.cached_weights(base)
     finally:
         torch.hub._hub_dir = old_hub
     gpu_identity = None
@@ -804,29 +816,38 @@ def collect_result(context, contract, record):
             "trial_number": record["trial_number"], "attempt_path": str(Path(record["directory"]) / "attempt.json")}
 
 
-def rank_signature(layers):
-    """Shape-only diagnostics for the pilot geometry, using the library's own validators."""
+def rank_signature(layers, model="torchvision.resnet18", classifier_tensorization=None):
+    """Shape-only diagnostics for the configured architecture and tensorization."""
     from tensorly.cp_tensor import validate_cp_rank
     from tensorly.tucker_tensor import validate_tucker_rank
     from tltorch.factorized_tensors.tt_rank import resolve_tt_rank
     from tltorch.factorized_tensors.tensorized_matrices import validate_block_tt_rank
+    inventory = runner.model_layer_shapes(model)
+    tensorization = classifier_tensorization or {
+        "in_tensorized_features": runner.model_spec(model)["classifier_input_modes"],
+        "out_tensorized_features": (10, 10, 10),
+    }
     signature = {}
     for name, options in layers.items():
-        # Geometry is known for these pilot layers. Other enabled layers get no inferred signature.
-        if name not in (*LAYER4_TT_LAYERS, "fc"):
+        if name not in inventory:
             return None
         method, rank = options["factorization"], options["rank"]
-        shape = ((10, 10, 10, 8, 8, 8) if name == "fc" else
-                 (512, 256, 3, 3) if name == "layer4.0.conv1" else (512, 512, 3, 3))
+        if name == "fc":
+            input_modes = tuple(options.get("in_tensorized_features", tensorization["in_tensorized_features"]))
+            output_modes = tuple(options.get("out_tensorized_features", tensorization["out_tensorized_features"]))
+            shape = output_modes + input_modes
+        else:
+            shape = inventory[name]
         if method == "CP":
             actual = validate_cp_rank(shape, rank)
         elif method == "Tucker":
             actual = validate_tucker_rank(shape, rank, fixed_modes=None if name == "fc" else [2, 3])
         elif method == "TT":
-            actual = resolve_tt_rank((shape[1], 3, 3, shape[0]), rank)
+            actual = resolve_tt_rank((shape[1], *shape[2:], shape[0]), rank)
         else:
-            actual = validate_block_tt_rank(((10, 10, 10), (8, 8, 8)), rank)
-        signature[name] = {"method": method, "rank": int(actual) if method == "CP" else [int(v) for v in actual]}
+            actual = validate_block_tt_rank((output_modes, input_modes), rank)
+        signature[name] = {"method": method, "shape": list(shape),
+                           "rank": int(actual) if method == "CP" else [int(v) for v in actual]}
     return signature
 
 
@@ -1020,7 +1041,7 @@ def run_controller(context, *, max_new_trials=None):
                 atomic_json(context["state_dir"] / "study.json", metadata)
                 save_sampler(study, context["state_dir"])
                 raise RuntimeError(record["reason"])
-            signature = rank_signature(layers)
+            signature = rank_signature(layers, context["base"]["model"], context["definition"]["classifier_tensorization"])
             trial.set_user_attr("rank_signature", signature)
             if signature and any(t.user_attrs.get("rank_signature") == signature for t in trials):
                 warning = "An earlier request has the same validated ranks; this is a warning, not result reuse"

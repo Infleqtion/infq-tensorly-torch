@@ -39,6 +39,67 @@ REPOSITORY_ROOT = EXPERIMENT_DIR.parents[1]
 DATASET = "ImageNetV2 matched-frequency (imagenetv2-b-33)"
 EXPLORATION = EXPERIMENT_DIR / "results/cpu_1000/selected_examples.json"
 
+# Keep structural validation independent of PyTorch and checkpoint availability.
+MODEL_SPECS = {
+    "torchvision.resnet18": {
+        "label": "ResNet-18", "constructor": "resnet18",
+        "weights": "ResNet18_Weights.IMAGENET1K_V1",
+        "blocks": (2, 2, 2, 2), "expansion": 1, "width_multiplier": 1,
+        "classifier_input_modes": (8, 8, 8),
+    },
+    "torchvision.wide_resnet101_2": {
+        "label": "Wide ResNet101-2", "constructor": "wide_resnet101_2",
+        "weights": "Wide_ResNet101_2_Weights.IMAGENET1K_V1",
+        "blocks": (3, 4, 23, 3), "expansion": 4, "width_multiplier": 2,
+        "classifier_input_modes": (8, 16, 16),
+    },
+}
+
+
+def model_spec(model="torchvision.resnet18"):
+    if not isinstance(model, str) or model not in MODEL_SPECS:
+        raise ValueError(f"Unsupported model; choose one of {list(MODEL_SPECS)}")
+    return MODEL_SPECS[model]
+
+
+def model_layer_shapes(model="torchvision.resnet18"):
+    """Declared Conv2d/Linear inventory in torchvision registration order.
+
+    Offline tests compare every entry with the real architecture on the meta device.
+    Dry runs and controller validation never construct a model.
+    """
+    spec = model_spec(model)
+    shapes = {"conv1": (64, 3, 7, 7)}
+    incoming = 64
+    for stage, blocks in enumerate(spec["blocks"], 1):
+        base = 64 * 2 ** (stage - 1)
+        inner, outgoing = base * spec["width_multiplier"], base * spec["expansion"]
+        for block in range(blocks):
+            prefix = f"layer{stage}.{block}"
+            bottleneck = spec["expansion"] != 1
+            shapes[f"{prefix}.conv1"] = (inner, incoming, 1, 1) if bottleneck else (outgoing, incoming, 3, 3)
+            shapes[f"{prefix}.conv2"] = (inner, inner, 3, 3)
+            if bottleneck:
+                shapes[f"{prefix}.conv3"] = (outgoing, inner, 1, 1)
+            if block == 0 and (stage > 1 or incoming != outgoing):
+                shapes[f"{prefix}.downsample.0"] = (outgoing, incoming, 1, 1)
+            incoming = outgoing
+    shapes["fc"] = (1000, incoming)
+    return shapes
+
+
+def selected_weights(config=None):
+    """Resolve a reviewed model/weight pair only on execution paths."""
+    from torchvision import models
+
+    name = config["model"] if config is not None else "torchvision.resnet18"
+    spec = model_spec(name)
+    identifier = config["weights"] if config is not None else spec["weights"]
+    if identifier != spec["weights"]:
+        raise ValueError(f"{name} requires {spec['weights']}")
+    enum, member = identifier.split(".")
+    return getattr(getattr(models, enum), member)
+
 
 DATASET_REVISION = "d626240be2538720e83103a0e1178d24aca8b12c"
 DATASET_URL = ("https://huggingface.co/datasets/vaishaal/ImageNetV2/resolve/"
@@ -102,8 +163,9 @@ def load_config(path):
     original = Path(path).expanduser().read_bytes()
     config = yaml.load(original, Loader=UniqueSafeLoader)
     _keys(config, ("model", "weights", "data", "runtime", "timing", "tracking", "output_root"), ("compression", "cache"), "configuration")
-    if config["model"] != "torchvision.resnet18" or config["weights"] != "ResNet18_Weights.IMAGENET1K_V1":
-        raise ValueError("This runner supports torchvision.resnet18 with ResNet18_Weights.IMAGENET1K_V1")
+    spec = model_spec(config["model"])
+    if config["weights"] != spec["weights"]:
+        raise ValueError(f"{config['model']} requires {spec['weights']}")
     _keys(config["data"], ("raw_dir", "manifest"), (), "data")
     for key in ("raw_dir", "manifest"):
         config["data"][key] = str(experiment_path(config["data"][key]))
@@ -178,7 +240,7 @@ def describe(config):
     import json
 
     selected = "compressed" if config["compression"] is not None else "dense pretrained"
-    return (f"Configuration is valid. Planned evaluation: one {selected} ResNet-18 model.\n"
+    return (f"Configuration is valid. Planned evaluation: one {selected} {model_spec(config['model'])['label']} model.\n"
             "Uses the supplied manifest without resampling; eager execution, opt_einsum disabled.\n"
             "No model/weights loaded, images decoded, outputs created, or tracking calls made.\n"
             "Execution must still check input files/hashes, cached weights, CUDA availability, layer compatibility, "
@@ -813,33 +875,37 @@ def configure_weight_cache(config):
             "hub_dir": str(Path(torch.hub.get_dir()).expanduser().resolve())}
 
 
-def cached_weights():
+def cached_weights(config=None):
     import torch
 
-    from torchvision.models import ResNet18_Weights
-
-    weights = ResNet18_Weights.IMAGENET1K_V1
+    weights = selected_weights(config)
     path = Path(torch.hub.get_dir()).expanduser().resolve() / "checkpoints" / Path(urlparse(weights.url).path).name
     if not path.is_file():
         raise FileNotFoundError(f"Pretrained weights are missing at {path}. Follow the explicit weight-cache "
                                 "setup in experiments/imagenet-compression/README.md. Set cache.torch_home in YAML, "
                                 "or use TORCH_HOME when the cache section is absent.")
     digest = file_sha256(path)
-    if not digest.startswith("f37072fd"):
-        raise ValueError("Cached ResNet-18 weights do not match the published checksum prefix f37072fd")
-    return path, {"identifier": "ResNet18_Weights.IMAGENET1K_V1", "url": weights.url, "sha256": digest,
+    match = re.search(r"-([a-f0-9]{8,})\.pth$", path.name)
+    if match is None:
+        raise ValueError("Selected weights URL has no published checksum prefix")
+    if not digest.startswith(match.group(1)):
+        raise ValueError(f"Cached weights do not match the published checksum prefix {match.group(1)}")
+    identifier = config["weights"] if config is not None else MODEL_SPECS["torchvision.resnet18"]["weights"]
+    return path, {"identifier": identifier, "url": weights.url, "sha256": digest,
                   "checkpoint_path": str(path)}
 
 
-def load_cached_baseline(path, device):
+def load_cached_baseline(path, device, config=None):
     """Use a local state dict directly so execution has no download path."""
     import torch
 
-    from torchvision.models import ResNet18_Weights, resnet18
+    from torchvision import models
 
-    model = resnet18(weights=None)
+    name = config["model"] if config is not None else "torchvision.resnet18"
+    weights = selected_weights(config)
+    model = getattr(models, model_spec(name)["constructor"])(weights=None)
     model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
-    return model.to(device=device, dtype=torch.float32).eval(), ResNet18_Weights.IMAGENET1K_V1.transforms()
+    return model.to(device=device, dtype=torch.float32).eval(), weights.transforms()
 
 
 def comparison_rows(observations, report):
@@ -959,7 +1025,7 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
     validate_tracking_uri(tracking["uri"])
     manifest, manifest_bytes = read_manifest(config["data"]["raw_dir"], config["data"]["manifest"])
     cache_info = configure_weight_cache(config)
-    weight_path, weight_info = cached_weights()
+    weight_path, weight_info = cached_weights(config)
     runtime, timing = config["runtime"], config["timing"]
     device = configure_runtime(runtime["device"], runtime["threads"])
     if device.type == "cuda" and device.index >= torch.cuda.device_count():
@@ -1032,7 +1098,7 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
                     mlflow.log_param(key, value, synchronous=True)
 
                 update_status(status, phase="model_loading")
-                source, preprocessing = load_cached_baseline(weight_path, device)
+                source, preprocessing = load_cached_baseline(weight_path, device, config)
                 original_state = model_fingerprint(source)
                 environment = environment_info()
                 for package in ("mlflow-skinny", "PyYAML"):
