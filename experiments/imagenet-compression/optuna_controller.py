@@ -41,12 +41,18 @@ RESNET18_TUCKER_LAYERS = (
     "fc",
 )
 LAYER4_TT_LAYERS = ("layer4.0.conv1", "layer4.0.conv2", "layer4.1.conv1", "layer4.1.conv2")
+TT_SUBSET_MODES = ("layer4_tt_subset_sweep", "tt_subset_sweep")
 
 
-def tt_subset_cases(targets):
-    return [{"subset_mask": 0}, *(
+def tt_subset_cases(targets, n_layers=4, include_dense=True):
+    return [*([{"subset_mask": 0}] if include_dense else []), *(
         {"subset_mask": mask, "storage_target": target}
-        for mask in range(1, 16) for target in targets)]
+        for mask in range(1, 1 << n_layers) for target in targets)]
+
+
+def subset_cases(definition):
+    return tt_subset_cases(definition["storage_targets"], len(definition["enabled_layers"]),
+                           definition.get("include_dense", True))
 
 
 def digest(data):
@@ -98,15 +104,18 @@ def load_study(path):
     required = ("schema_version", "study_name", "mode", "base_config", "state_dir", "trial_config_dir",
                 "enabled_layers", "methods", "storage_targets", "convolution_tucker_fixed_rank_modes",
                 "classifier_tensorization", "fitting", "objectives", "sampler", "limits")
-    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "parent_run_id"), "study")
+    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "parent_run_id", "include_dense"), "study")
     if (type(definition["schema_version"]) is not int or definition["schema_version"] != 1
-            or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep", "layer4_tt_subset_sweep")):
-        raise ValueError("Only schema_version 1 individual_pilot, uniform_tucker_sweep, or layer4_tt_subset_sweep is implemented")
+            or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep", *TT_SUBSET_MODES, "individual_tt_sweep")):
+        raise ValueError("Only schema_version 1 individual_pilot, uniform_tucker_sweep, layer4_tt_subset_sweep, tt_subset_sweep, or individual_tt_sweep is implemented")
     uniform = definition["mode"] == "uniform_tucker_sweep"
-    tt_subset = definition["mode"] == "layer4_tt_subset_sweep"
+    historical_subset = definition["mode"] == "layer4_tt_subset_sweep"
+    tt_subset = definition["mode"] in TT_SUBSET_MODES
+    tt_individual = definition["mode"] == "individual_tt_sweep"
     case_key = None if tt_subset else ("sweep_cases" if uniform else "pilot_cases")
     runner._keys(definition, (*required, *((case_key,) if case_key else ())),
-                 ("parent_run_id",) if tt_subset else (), "study")
+                 (("parent_run_id", "include_dense") if definition["mode"] == "tt_subset_sweep"
+                  else ("parent_run_id",) if tt_subset else ()), "study")
     if tt_subset and definition.get("parent_run_id") is not None:
         parent = definition["parent_run_id"]
         if not isinstance(parent, str) or not re.fullmatch(r"[a-f0-9]{32}", parent):
@@ -120,12 +129,12 @@ def load_study(path):
         raise ValueError("base_config must describe the dense single-model execution")
     model = base["model"]
     inventory = runner.model_layer_shapes(model)
-    if (uniform or tt_subset) and model != "torchvision.resnet18":
+    if (uniform or historical_subset) and model != "torchvision.resnet18":
         raise ValueError("Historical uniform/subset sweeps require torchvision.resnet18; use individual_pilot for other models")
     layers = definition["enabled_layers"]
     if not isinstance(layers, list) or not layers or any(not isinstance(n, str) or not n for n in layers) or len(set(layers)) != len(layers):
         raise ValueError("enabled_layers must contain distinct nonempty names in conversion order")
-    if tt_subset:
+    if historical_subset:
         if layers != list(LAYER4_TT_LAYERS):
             raise ValueError("TT subset sweep must select the four layer4 main-path convolutions in module order")
     elif uniform:
@@ -136,11 +145,18 @@ def load_study(path):
             if name not in inventory:
                 label = "ResNet18" if model == "torchvision.resnet18" else model
                 raise ValueError(f"Declare a supported {label} convolution name or fc: {name}")
+        if tt_subset or tt_individual:
+            if any(len(inventory[name]) != 4 for name in layers):
+                raise ValueError("TT convolution studies may select only Conv2d layers")
+            if tt_subset and len(layers) > 6:
+                raise ValueError("Exhaustive TT subset sweeps support at most six layers; screen a larger pool individually first")
+            if tt_subset and type(definition.get("include_dense", True)) is not bool:
+                raise ValueError("include_dense must be boolean")
     expected_methods = {"convolution": ["Dense", "CP", "Tucker", "TT"],
                         "linear": ["Dense", "CP", "Tucker", "BlockTT"]}
     if uniform:
         expected_methods = {"convolution": ["Dense", "Tucker"], "linear": ["Dense", "Tucker"]}
-    elif tt_subset:
+    elif tt_subset or tt_individual:
         expected_methods = {"convolution": ["Dense", "TT"], "linear": ["Dense"]}
     if definition["methods"] != expected_methods:
         raise ValueError("methods must declare the reviewed legal ordered choices for convolution and linear")
@@ -149,7 +165,7 @@ def load_study(path):
         raise ValueError("storage_targets must be distinct floating-point fractions in (0, 1]")
     if uniform and canonical(targets) != canonical([0.90, 0.75, 0.50, 0.25]):
         raise ValueError("Uniform Tucker sweep targets must be [0.90, 0.75, 0.50, 0.25] in that order")
-    if tt_subset and canonical(targets) != canonical([0.005, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]):
+    if historical_subset and canonical(targets) != canonical([0.005, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]):
         raise ValueError("TT subset sweep targets must match the eight reviewed fractions")
     if definition["convolution_tucker_fixed_rank_modes"] != "spatial":
         raise ValueError("Convolution Tucker fixed_rank_modes must be spatial")
@@ -168,7 +184,7 @@ def load_study(path):
                         "Tucker": {"init": "svd", "n_iter_max": 25, "tol": 1e-4, "random_state": None}}
     if uniform:
         expected_fitting = {"Tucker": expected_fitting["Tucker"]}
-    elif tt_subset:
+    elif tt_subset or tt_individual:
         expected_fitting = {}
     if canonical(definition["fitting"]) != canonical(expected_fitting):
         raise ValueError("fitting must match the reviewed CP/Tucker controls")
@@ -186,10 +202,10 @@ def load_study(path):
         runner._integer(limits[name], 1, f"limits.{name}")
     if limits["workers"] != 1 or limits["shutdown_seconds"] > 120:
         raise ValueError("Only one worker and at most 120 shutdown seconds are supported")
-    cases = definition[case_key] if case_key else tt_subset_cases(targets)
+    cases = definition[case_key] if case_key else subset_cases(definition)
     if tt_subset:
         if limits["total_attempts"] != len(cases):
-            raise ValueError("TT subset sweep requires 121 total attempts")
+            raise ValueError(f"TT subset sweep requires {len(cases)} total attempts")
     elif uniform:
         expected_limits = {"total_attempts": 5, "per_trial_seconds": 1200, "study_deadline_hours": 4,
                            "consecutive_candidate_failures": 2, "workers": 1, "shutdown_seconds": 120}
@@ -210,6 +226,10 @@ def load_study(path):
                     raise ValueError("Dense pilot case has layer null and no storage target")
             elif name not in layers or method not in expected_methods[layer_type(name)] or type(case.get("storage_target")) is not float or case["storage_target"] not in targets:
                 raise ValueError("Pilot case must name an enabled layer, legal method, and floating target")
+        if tt_individual and limits["total_attempts"] != len(cases):
+            raise ValueError("Individual TT sweep requires exactly one attempt per queued case")
+    if definition.get("parent_run_id") and base["tracking"].get("parent_run_id") not in (None, definition["parent_run_id"]):
+        raise ValueError("Study and base configuration must name the same parent_run_id")
     exploration = runner.experiment_path("data/processed/imagenetv2/exploration.json")
     if Path(base["data"]["manifest"]) != exploration:
         raise ValueError("Controller studies may use only the exploration manifest")
@@ -236,7 +256,7 @@ def pilot_parameters(definition, case):
         if case["factorization"] != "Dense":
             params["weight_fraction"] = case["storage_target"]
         return params
-    if definition["mode"] == "layer4_tt_subset_sweep":
+    if definition["mode"] in TT_SUBSET_MODES:
         params = {"subset_mask": case["subset_mask"]}
         if case["subset_mask"]:
             params["weight_fraction"] = case["storage_target"]
@@ -252,8 +272,8 @@ def suggest_layers(trial, definition):
     """Expand a fixed global sweep request or the existing conditional pilot choices."""
     layers = {}
     uniform = definition["mode"] == "uniform_tucker_sweep"
-    if definition["mode"] == "layer4_tt_subset_sweep":
-        mask = trial.suggest_categorical("subset_mask", list(range(16)))
+    if definition["mode"] in TT_SUBSET_MODES:
+        mask = trial.suggest_categorical("subset_mask", list(range(1 << len(definition["enabled_layers"]))))
         if mask == 0:
             return layers
         target = trial.suggest_categorical("weight_fraction", definition["storage_targets"])
@@ -285,7 +305,7 @@ def render_config(context, layers, run_name):
     config = deepcopy(context["base_raw"])
     config["compression"] = {"implementation": "factorized", "layers": layers} if layers else None
     config["tracking"]["run_name"] = run_name
-    if context["definition"]["mode"] == "layer4_tt_subset_sweep" and context["definition"].get("parent_run_id"):
+    if context["definition"]["mode"] in TT_SUBSET_MODES and context["definition"].get("parent_run_id"):
         config["tracking"]["parent_run_id"] = context["definition"]["parent_run_id"]
     return yaml.safe_dump(config, sort_keys=False).encode()
 
@@ -438,7 +458,7 @@ def open_study(context, contract):
                                     directions=[o["direction"] for o in definition["objectives"]])
         study.set_metric_names([o["name"] for o in definition["objectives"]])
         study.set_user_attr("compatibility_sha256", digest(canonical(contract)))
-        cases = (tt_subset_cases(definition["storage_targets"]) if definition["mode"] == "layer4_tt_subset_sweep"
+        cases = (subset_cases(definition) if definition["mode"] in TT_SUBSET_MODES
                  else definition["sweep_cases"] if definition["mode"] == "uniform_tucker_sweep"
                  else definition["pilot_cases"])
         for case in cases:
@@ -471,8 +491,8 @@ def reserve_attempt(context, trial, layers):
     run_name = f"{context['definition']['study_name']}-{trial.number:04d}"
     if context["definition"]["mode"] == "uniform_tucker_sweep":
         run_name += f"-tucker-{next(iter(layers.values()))['rank']:.2f}" if layers else "-dense"
-    elif context["definition"]["mode"] == "layer4_tt_subset_sweep":
-        mask = sum(1 << LAYER4_TT_LAYERS.index(name) for name in layers)
+    elif context["definition"]["mode"] in TT_SUBSET_MODES:
+        mask = sum(1 << context["definition"]["enabled_layers"].index(name) for name in layers)
         run_name += f"-tt-mask{mask:02d}-{next(iter(layers.values()))['rank']:g}" if layers else "-dense"
     contents = render_config(context, layers, run_name)
     with path.open("xb") as stream:
@@ -784,7 +804,8 @@ def collect_result(context, contract, record):
             raise RuntimeError(f"Inconsistent {name}")
     if run.get("workspace") != tracking["workspace"]:
         raise RuntimeError("Run workspace differs from the requested workspace")
-    if context["definition"]["mode"] == "layer4_tt_subset_sweep" and run.get("parent_run_id") != context["definition"]["parent_run_id"]:
+    expected_parent = context["definition"].get("parent_run_id") or tracking.get("parent_run_id")
+    if expected_parent and run.get("parent_run_id") != expected_parent:
         raise RuntimeError("Saved child run does not name the reviewed parent run")
     for name in ("model_id", "model_uri"):
         if not receipt.get(name) or run.get("mlflow_model", {}).get(name) != receipt[name] or remote.get(name) != receipt[name]:
@@ -987,6 +1008,9 @@ def run_controller(context, *, max_new_trials=None):
         raise ValueError("Unset MLFLOW_RUN_ID: each child must create its own run")
     if context["definition"]["mode"] == "layer4_tt_subset_sweep" and not context["definition"].get("parent_run_id"):
         raise ValueError("Set the reviewed MLflow parent_run_id before executing the TT subset study")
+    if context["definition"]["mode"] in ("individual_tt_sweep", "tt_subset_sweep") and not (
+            context["definition"].get("parent_run_id") or context["base"]["tracking"].get("parent_run_id")):
+        raise ValueError("TT-only studies require a shared MLflow parent_run_id")
     with termination_signals() as termination, exclusive_locks(context):
         contract = compatibility(context)
         study, metadata = open_study(context, contract)

@@ -1,0 +1,234 @@
+# Phase 1: fresh dense baseline + 26 individual convolutions x two TT targets.
+# Phase 2 selects four layers after reviewing these measurements, under the same parent.
+schema_version: 1
+study_name: wide-resnet101-2-tt-screen-v1
+mode: individual_tt_sweep
+base_config: configs/wide_resnet101_2_tt_dense.yaml
+state_dir: ~/.local/state/tltorch-model-compression/optuna/wide-resnet101-2-tt-screen-v1
+trial_config_dir: configs/optuna/wide-resnet101-2-tt-screen-v1
+enabled_layers:
+- layer3.0.conv2
+- layer3.1.conv2
+- layer3.2.conv2
+- layer3.3.conv2
+- layer3.4.conv2
+- layer3.5.conv2
+- layer3.6.conv2
+- layer3.7.conv2
+- layer3.8.conv2
+- layer3.9.conv2
+- layer3.10.conv2
+- layer3.11.conv2
+- layer3.12.conv2
+- layer3.13.conv2
+- layer3.14.conv2
+- layer3.15.conv2
+- layer3.16.conv2
+- layer3.17.conv2
+- layer3.18.conv2
+- layer3.19.conv2
+- layer3.20.conv2
+- layer3.21.conv2
+- layer3.22.conv2
+- layer4.0.conv2
+- layer4.1.conv2
+- layer4.2.conv2
+methods:
+  convolution:
+  - Dense
+  - TT
+  linear:
+  - Dense
+storage_targets:
+- 0.5
+- 0.25
+convolution_tucker_fixed_rank_modes: spatial
+classifier_tensorization:
+  in_tensorized_features:
+  - 8
+  - 16
+  - 16
+  out_tensorized_features:
+  - 10
+  - 10
+  - 10
+fitting: {}
+objectives:
+- name: top1_percent
+  direction: maximize
+- name: parameter_count
+  direction: minimize
+sampler:
+  name: TPE
+  seed: 20261026
+  n_startup_trials: 5
+  n_ei_candidates: 24
+  multivariate: false
+  group: false
+  constant_liar: false
+limits:
+  total_attempts: 53
+  per_trial_seconds: 1200
+  study_deadline_hours: 12
+  consecutive_candidate_failures: 5
+  workers: 1
+  shutdown_seconds: 120
+pilot_cases:
+- layer: null
+  factorization: Dense
+- layer: layer3.0.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.0.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.1.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.1.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.2.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.2.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.3.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.3.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.4.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.4.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.5.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.5.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.6.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.6.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.7.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.7.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.8.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.8.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.9.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.9.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.10.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.10.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.11.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.11.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.12.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.12.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.13.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.13.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.14.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.14.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.15.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.15.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.16.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.16.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.17.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.17.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.18.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.18.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.19.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.19.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.20.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.20.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.21.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.21.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer3.22.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.22.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer4.0.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.0.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer4.1.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.1.conv2
+  factorization: TT
+  storage_target: 0.25
+- layer: layer4.2.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.2.conv2
+  factorization: TT
+  storage_target: 0.25
