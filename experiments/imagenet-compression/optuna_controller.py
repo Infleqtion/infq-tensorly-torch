@@ -104,19 +104,20 @@ def load_study(path):
     required = ("schema_version", "study_name", "mode", "base_config", "state_dir", "trial_config_dir",
                 "enabled_layers", "methods", "storage_targets", "convolution_tucker_fixed_rank_modes",
                 "classifier_tensorization", "fitting", "objectives", "sampler", "limits")
-    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "joint_cases", "parent_run_id", "include_dense", "allow_partial_joint_cases"), "study")
+    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "joint_cases", "parent_run_id", "include_dense", "allow_partial_joint_cases", "adaptive"), "study")
     if (type(definition["schema_version"]) is not int or definition["schema_version"] != 1
-            or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep", *TT_SUBSET_MODES, "individual_tt_sweep", "joint_tt_sweep")):
-        raise ValueError("Only schema_version 1 individual_pilot, uniform_tucker_sweep, layer4_tt_subset_sweep, tt_subset_sweep, individual_tt_sweep, or joint_tt_sweep is implemented")
+            or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep", *TT_SUBSET_MODES, "individual_tt_sweep", "joint_tt_sweep", "adaptive_compression")):
+        raise ValueError("Only schema_version 1 individual_pilot, uniform_tucker_sweep, layer4_tt_subset_sweep, tt_subset_sweep, individual_tt_sweep, joint_tt_sweep, or adaptive_compression is implemented")
     uniform = definition["mode"] == "uniform_tucker_sweep"
     historical_subset = definition["mode"] == "layer4_tt_subset_sweep"
     tt_subset = definition["mode"] in TT_SUBSET_MODES
     tt_individual = definition["mode"] == "individual_tt_sweep"
     joint = definition["mode"] == "joint_tt_sweep"
+    adaptive = definition["mode"] == "adaptive_compression"
     case_key = None if tt_subset else ("sweep_cases" if uniform else "joint_cases" if joint else "pilot_cases")
     runner._keys(definition, (*required, *((case_key,) if case_key else ())),
                  (("parent_run_id", "include_dense") if definition["mode"] == "tt_subset_sweep"
-                  else ("parent_run_id", "allow_partial_joint_cases") if joint else ("parent_run_id",) if tt_subset else ()), "study")
+                  else ("parent_run_id", "allow_partial_joint_cases") if joint else ("parent_run_id",) if tt_subset else ("parent_run_id", "adaptive") if adaptive else ()), "study")
     if (tt_subset or joint) and definition.get("parent_run_id") is not None:
         parent = definition["parent_run_id"]
         if not isinstance(parent, str) or not re.fullmatch(r"[a-f0-9]{32}", parent):
@@ -155,7 +156,9 @@ def load_study(path):
                 raise ValueError("include_dense must be boolean")
     expected_methods = {"convolution": ["Dense", "CP", "Tucker", "TT"],
                         "linear": ["Dense", "CP", "Tucker", "BlockTT"]}
-    if uniform:
+    if adaptive:
+        expected_methods = {"convolution": ["Dense", "TT", "Tucker"], "linear": ["Dense"]}
+    elif uniform:
         expected_methods = {"convolution": ["Dense", "Tucker"], "linear": ["Dense", "Tucker"]}
     elif tt_subset or tt_individual or joint:
         expected_methods = {"convolution": ["Dense", "TT"], "linear": ["Dense"]}
@@ -183,7 +186,9 @@ def load_study(path):
     expected_fitting = {"CP": {"init": "random", "n_iter_max": 20, "tol": 1e-8,
                                "random_state": 0, "l2_reg": 1e-5},
                         "Tucker": {"init": "svd", "n_iter_max": 25, "tol": 1e-4, "random_state": None}}
-    if uniform:
+    if adaptive:
+        expected_fitting = {"Tucker": expected_fitting["Tucker"]}
+    elif uniform:
         expected_fitting = {"Tucker": expected_fitting["Tucker"]}
     elif tt_subset or tt_individual or joint:
         expected_fitting = {}
@@ -262,6 +267,27 @@ def load_study(path):
             raise ValueError("Individual TT sweep requires exactly one attempt per queued case")
     if definition.get("parent_run_id") and base["tracking"].get("parent_run_id") not in (None, definition["parent_run_id"]):
         raise ValueError("Study and base configuration must name the same parent_run_id")
+    if adaptive:
+        settings = definition.get("adaptive")
+        runner._keys(settings, ("targets", "joint_trials", "model", "dense_parameters"), (), "adaptive")
+        if settings["model"] != model or model != "torchvision.resnet50":
+            raise ValueError("Adaptive pilot requires the reviewed ResNet50-V2 model")
+        expected_layers=[n for n in inventory if n.startswith(("layer3.", "layer4.")) and n.rsplit(".",1)[-1] in ("conv1","conv2","conv3")]
+        if layers != expected_layers:
+            raise ValueError("Adaptive scope must be the 27 stage-3/4 main-path convolutions")
+        if settings["targets"] != [1.2, 1.4, 1.6, 1.8, 2.0] or settings["dense_parameters"] != 25557032:
+            raise ValueError("Adaptive targets and dense count must match the reviewed protocol")
+        runner._integer(settings["joint_trials"], 1, "adaptive.joint_trials")
+        if limits["total_attempts"] != len(cases) + settings["joint_trials"]:
+            raise ValueError("Adaptive attempt budget must include screening and joint trials")
+        if cases[0] != {"layer": None, "factorization": "Dense"}:
+            raise ValueError("Adaptive screening starts with a dense reference")
+        expected = {(n, method, .5) for n in layers for method in ("TT", "Tucker")}
+        observed = {(c["layer"], c["factorization"], c.get("storage_target")) for c in cases[1:]}
+        if observed != expected or len(cases) != 1+len(expected):
+            raise ValueError("Adaptive screening must evaluate each layer and method at 0.5")
+        if not base["tracking"].get("parent_run_id"):
+            raise ValueError("Adaptive search requires a shared MLflow parent")
     exploration = runner.experiment_path("data/processed/imagenetv2/exploration.json")
     if Path(base["data"]["manifest"]) != exploration:
         raise ValueError("Controller studies may use only the exploration manifest")
@@ -305,6 +331,9 @@ def pilot_parameters(definition, case):
 def suggest_layers(trial, definition):
     """Expand a fixed global sweep request or the existing conditional pilot choices."""
     layers = {}
+    if definition["mode"] == "adaptive_compression" and trial.number >= len(definition["pilot_cases"]):
+        from adaptive_compression import suggest
+        return suggest(trial, definition)
     uniform = definition["mode"] == "uniform_tucker_sweep"
     if definition["mode"] == "joint_tt_sweep":
         selected = trial.suggest_categorical("case", [case["name"] for case in definition["joint_cases"]])
@@ -503,6 +532,15 @@ def open_study(context, contract):
                  else definition["pilot_cases"])
         for case in cases:
             study.enqueue_trial(pilot_parameters(definition, case))
+        if definition["mode"] == "adaptive_compression":
+            targets=definition["adaptive"]["targets"]
+            for index in range(definition["adaptive"]["joint_trials"]):
+                seed={"target_compression":targets[index % len(targets)]}
+                if index < 10:
+                    for name in definition["enabled_layers"]:
+                        seed[f"adaptive.{name}.method"]="Tucker" if index < 5 else "TT"
+                        seed[f"adaptive.{name}.priority"]=1.0
+                study.enqueue_trial(seed)
         now = time.time()
         metadata = {"schema_version": 1, "created_at": now,
                     "deadline": now + definition["limits"]["study_deadline_hours"] * 3600,
@@ -529,6 +567,9 @@ def reserve_attempt(context, trial, layers):
     config_dir.mkdir(parents=True, exist_ok=True)
     path = config_dir / f"trial_{trial.number:04d}_{directory.name.rsplit('_', 1)[1]}.yaml"
     run_name = f"{context['definition']['study_name']}-{trial.number:04d}"
+    if context["definition"]["mode"] == "adaptive_compression":
+        allocation=trial.user_attrs.get("allocation")
+        run_name += f"-joint-{allocation['target_compression']:.1f}x" if allocation else "-screening"
     if context["definition"]["mode"] == "joint_tt_sweep":
         run_name += "-" + trial.params["case"]
     if context["definition"]["mode"] == "uniform_tucker_sweep":
@@ -866,6 +907,8 @@ def collect_result(context, contract, record):
     if measurements.get("variant") != ("compressed" if record["layers"] else "dense"):
         raise RuntimeError("Measurement variant differs from the request")
     top1, count = measurements["accuracy"]["top1_percent"], measurements["storage"]["parameter_count"]
+    if record.get("predicted_parameter_count") is not None and count != record["predicted_parameter_count"]:
+        raise RuntimeError("Measured parameters differ from the adaptive rank budget")
     if type(top1) not in (int, float) or not math.isfinite(top1) or not 0 <= top1 <= 100 or type(count) is not int or count <= 0:
         raise RuntimeError("Invalid measured objectives")
     if record["layers"]:
@@ -1080,6 +1123,13 @@ def run_controller(context, *, max_new_trials=None):
             request = digest(canonical({"layers": list(layers.items()), "compatibility": digest(canonical(contract))}))
             trial.set_user_attr("request_sha256", request)
             record = reserve_attempt(context, trial, layers)
+            if context["definition"]["mode"] == "adaptive_compression":
+                from adaptive_compression import predict
+                settings=context["definition"]["adaptive"]
+                record["predicted_parameter_count"]=predict(layers,settings["model"],settings["dense_parameters"])
+                record["allocation"]=trial.user_attrs.get("allocation")
+                trial.set_user_attr("phase", "joint" if record["allocation"] else "screening")
+                atomic_json(Path(record["directory"]) / "attempt.json",record)
             # Persist the full suggestion state before launching a child.
             save_sampler(study, context["state_dir"])
             previous = [t for t in trials if t.user_attrs.get("request_sha256") == request and t.state == optuna.trial.TrialState.COMPLETE]
