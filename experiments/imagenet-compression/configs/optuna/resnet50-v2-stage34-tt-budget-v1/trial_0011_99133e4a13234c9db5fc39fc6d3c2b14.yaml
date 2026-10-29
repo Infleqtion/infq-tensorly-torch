@@ -1,0 +1,60 @@
+model: torchvision.resnet50
+weights: ResNet50_Weights.IMAGENET1K_V2
+cache:
+  torch_home: ~/.cache/tltorch-model-compression/torch
+data:
+  raw_dir: /home/rafael/projects/infq-tensorly-torch/experiments/imagenet-compression/data/raw/imagenetv2
+  manifest: /home/rafael/projects/infq-tensorly-torch/experiments/imagenet-compression/data/processed/imagenetv2/exploration.json
+runtime:
+  seed: 2026
+  device: cuda:1
+  dtype: float32
+  batch_size: 16
+  workers: 0
+  threads: 4
+timing:
+  seed: 2027
+  input_shape:
+  - 1
+  - 3
+  - 224
+  - 224
+  warmup: 20
+  repeats: 100
+tracking:
+  uri: http://127.0.0.1:9361
+  workspace: quirc
+  experiment_name: model-compression
+  run_name: resnet50-v2-stage34-tt-budget-v1-0011-focused-1.3x
+  parent_run_id: 92448685b7cb4a84a9bcd11532d73845
+output_root: results/runs
+compression:
+  implementation: factorized
+  layers:
+    layer3.0.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer3.1.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer3.2.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer3.3.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer3.4.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer3.5.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer4.0.conv2:
+      factorization: TT
+      rank: 0.4441885554
+    layer4.1.conv2:
+      factorization: TT
+      rank: 0.4445885554
+    layer4.2.conv2:
+      factorization: TT
+      rank: 0.4445885554
