@@ -47,6 +47,12 @@ MODEL_SPECS = {
         "blocks": (2, 2, 2, 2), "expansion": 1, "width_multiplier": 1,
         "classifier_input_modes": (8, 8, 8),
     },
+    "torchvision.resnet50": {
+        "label": "ResNet50 V2", "constructor": "resnet50",
+        "weights": "ResNet50_Weights.IMAGENET1K_V2",
+        "blocks": (3, 4, 6, 3), "expansion": 4, "width_multiplier": 1,
+        "classifier_input_modes": (8, 16, 16),
+    },
     "torchvision.wide_resnet101_2": {
         "label": "Wide ResNet101-2", "constructor": "wide_resnet101_2",
         "weights": "Wide_ResNet101_2_Weights.IMAGENET1K_V1",

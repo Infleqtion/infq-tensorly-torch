@@ -104,7 +104,7 @@ def load_study(path):
     required = ("schema_version", "study_name", "mode", "base_config", "state_dir", "trial_config_dir",
                 "enabled_layers", "methods", "storage_targets", "convolution_tucker_fixed_rank_modes",
                 "classifier_tensorization", "fitting", "objectives", "sampler", "limits")
-    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "joint_cases", "parent_run_id", "include_dense"), "study")
+    runner._keys(definition, required, ("pilot_cases", "sweep_cases", "joint_cases", "parent_run_id", "include_dense", "allow_partial_joint_cases"), "study")
     if (type(definition["schema_version"]) is not int or definition["schema_version"] != 1
             or definition["mode"] not in ("individual_pilot", "uniform_tucker_sweep", *TT_SUBSET_MODES, "individual_tt_sweep", "joint_tt_sweep")):
         raise ValueError("Only schema_version 1 individual_pilot, uniform_tucker_sweep, layer4_tt_subset_sweep, tt_subset_sweep, individual_tt_sweep, or joint_tt_sweep is implemented")
@@ -116,7 +116,7 @@ def load_study(path):
     case_key = None if tt_subset else ("sweep_cases" if uniform else "joint_cases" if joint else "pilot_cases")
     runner._keys(definition, (*required, *((case_key,) if case_key else ())),
                  (("parent_run_id", "include_dense") if definition["mode"] == "tt_subset_sweep"
-                  else ("parent_run_id",) if tt_subset or joint else ()), "study")
+                  else ("parent_run_id", "allow_partial_joint_cases") if joint else ("parent_run_id",) if tt_subset else ()), "study")
     if (tt_subset or joint) and definition.get("parent_run_id") is not None:
         parent = definition["parent_run_id"]
         if not isinstance(parent, str) or not re.fullmatch(r"[a-f0-9]{32}", parent):
@@ -219,6 +219,9 @@ def load_study(path):
     elif joint:
         if not isinstance(cases, list) or not cases:
             raise ValueError("joint_cases must be a nonempty list")
+        partial = definition.get("allow_partial_joint_cases", False)
+        if type(partial) is not bool:
+            raise ValueError("allow_partial_joint_cases must be boolean")
         names = set()
         for index, case in enumerate(cases):
             runner._keys(case, ("name", "weight_fractions"), ("target_total_compression",), "joint case")
@@ -232,7 +235,10 @@ def load_study(path):
                 if fractions or "target_total_compression" in case:
                     raise ValueError("The first joint case must be the dense reference without a compression target")
             else:
-                if set(fractions) != set(layers):
+                if partial:
+                    if not fractions or not set(fractions).issubset(layers):
+                        raise ValueError("Partial joint cases must select a nonempty subset of enabled layers")
+                elif set(fractions) != set(layers):
                     raise ValueError("Each compressed joint case must specify every enabled layer")
                 if any(type(v) is not float or v not in targets for v in fractions.values()):
                     raise ValueError("Joint weight fractions must be declared floating-point storage targets")
