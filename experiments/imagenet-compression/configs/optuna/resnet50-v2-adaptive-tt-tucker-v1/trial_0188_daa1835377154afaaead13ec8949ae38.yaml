@@ -1,0 +1,233 @@
+model: torchvision.resnet50
+weights: ResNet50_Weights.IMAGENET1K_V2
+cache:
+  torch_home: ~/.cache/tltorch-model-compression/torch
+data:
+  raw_dir: /home/rafael/projects/infq-tensorly-torch/experiments/imagenet-compression/data/raw/imagenetv2
+  manifest: /home/rafael/projects/infq-tensorly-torch/experiments/imagenet-compression/data/processed/imagenetv2/exploration.json
+runtime:
+  seed: 2026
+  device: cuda:1
+  dtype: float32
+  batch_size: 16
+  workers: 0
+  threads: 4
+timing:
+  seed: 2027
+  input_shape:
+  - 1
+  - 3
+  - 224
+  - 224
+  warmup: 20
+  repeats: 100
+tracking:
+  uri: http://127.0.0.1:9361
+  workspace: quirc
+  experiment_name: model-compression
+  run_name: resnet50-v2-adaptive-tt-tucker-v1-0188-joint-1.8x
+  parent_run_id: dd705fcc160f4b1aba76bf2b883936b4
+output_root: results/runs
+compression:
+  implementation: factorized
+  layers:
+    layer3.0.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 116
+      - 116
+      - 116
+      - 1
+    layer3.0.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 185
+      - 184
+      - 189
+      - 1
+    layer3.0.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 143
+      - 143
+      - 143
+      - 1
+    layer3.1.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 66
+      - 66
+      - 66
+      - 1
+    layer3.1.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 169
+      - 169
+      - 172
+      - 1
+    layer3.1.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 33
+      - 33
+      - 33
+      - 1
+    layer3.2.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 30
+      - 30
+      - 30
+      - 1
+    layer3.2.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 120
+      - 119
+      - 122
+      - 1
+    layer3.2.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 61
+      - 61
+      - 61
+      - 1
+    layer3.3.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 148
+      - 148
+      - 148
+      - 1
+    layer3.3.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 115
+      - 118
+      - 116
+      - 1
+    layer3.3.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 111
+      - 111
+      - 111
+      - 1
+    layer3.4.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 50
+      - 50
+      - 50
+      - 1
+    layer3.4.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 87
+      - 89
+      - 87
+      - 1
+    layer3.4.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 34
+      - 34
+      - 34
+      - 1
+    layer3.5.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 51
+      - 51
+      - 51
+      - 1
+    layer3.5.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 193
+      - 195
+      - 193
+      - 1
+    layer4.0.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 120
+      - 120
+      - 120
+      - 1
+    layer4.0.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 334
+      - 336
+      - 335
+      - 1
+    layer4.1.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 256
+      - 256
+      - 256
+      - 1
+    layer4.1.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 179
+      - 194
+      - 186
+      - 1
+    layer4.1.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 173
+      - 173
+      - 173
+      - 1
+    layer4.2.conv1:
+      factorization: TT
+      rank:
+      - 1
+      - 121
+      - 121
+      - 121
+      - 1
+    layer4.2.conv2:
+      factorization: TT
+      rank:
+      - 1
+      - 180
+      - 196
+      - 187
+      - 1
+    layer4.2.conv3:
+      factorization: TT
+      rank:
+      - 1
+      - 206
+      - 206
+      - 206
+      - 1
