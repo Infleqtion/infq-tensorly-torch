@@ -1,0 +1,121 @@
+schema_version: 1
+study_name: resnet18-v1-adaptive-tt-tucker-v1
+mode: adaptive_compression
+base_config: configs/resnet18_v1_adaptive_dense.yaml
+state_dir: ~/.local/state/tltorch-model-compression/optuna/resnet18-v1-adaptive-tt-tucker-v1
+trial_config_dir: configs/optuna/resnet18-v1-adaptive-tt-tucker-v1
+enabled_layers:
+- layer3.0.conv1
+- layer3.0.conv2
+- layer3.1.conv1
+- layer3.1.conv2
+- layer4.0.conv1
+- layer4.0.conv2
+- layer4.1.conv1
+- layer4.1.conv2
+methods:
+  convolution:
+  - Dense
+  - TT
+  - Tucker
+  linear:
+  - Dense
+storage_targets:
+- 0.5
+convolution_tucker_fixed_rank_modes: spatial
+classifier_tensorization:
+  in_tensorized_features:
+  - 8
+  - 8
+  - 8
+  out_tensorized_features:
+  - 10
+  - 10
+  - 10
+fitting:
+  Tucker:
+    init: svd
+    n_iter_max: 25
+    tol: 0.0001
+    random_state: null
+objectives:
+- name: top1_percent
+  direction: maximize
+- name: parameter_count
+  direction: minimize
+sampler:
+  name: TPE
+  seed: 20261026
+  n_startup_trials: 5
+  n_ei_candidates: 24
+  multivariate: false
+  group: false
+  constant_liar: false
+limits:
+  total_attempts: 167
+  per_trial_seconds: 1800
+  study_deadline_hours: 24
+  consecutive_candidate_failures: 2
+  workers: 1
+  shutdown_seconds: 120
+pilot_cases:
+- layer: null
+  factorization: Dense
+- layer: layer3.0.conv1
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.0.conv1
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer3.0.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.0.conv2
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer3.1.conv1
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.1.conv1
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer3.1.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer3.1.conv2
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer4.0.conv1
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.0.conv1
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer4.0.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.0.conv2
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer4.1.conv1
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.1.conv1
+  factorization: Tucker
+  storage_target: 0.5
+- layer: layer4.1.conv2
+  factorization: TT
+  storage_target: 0.5
+- layer: layer4.1.conv2
+  factorization: Tucker
+  storage_target: 0.5
+adaptive:
+  targets:
+  - 1.2
+  - 1.4
+  - 1.6
+  - 1.8
+  - 2.0
+  joint_trials: 150
+  model: torchvision.resnet18
+  dense_parameters: 11689512

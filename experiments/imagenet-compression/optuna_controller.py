@@ -270,12 +270,13 @@ def load_study(path):
     if adaptive:
         settings = definition.get("adaptive")
         runner._keys(settings, ("targets", "joint_trials", "model", "dense_parameters"), (), "adaptive")
-        if settings["model"] != model or model != "torchvision.resnet50":
-            raise ValueError("Adaptive pilot requires the reviewed ResNet50-V2 model")
+        reviewed_models = {"torchvision.resnet18": 11689512, "torchvision.resnet50": 25557032}
+        if settings["model"] != model or model not in reviewed_models:
+            raise ValueError("Adaptive pilot requires a reviewed ResNet18 or ResNet50 model")
         expected_layers=[n for n in inventory if n.startswith(("layer3.", "layer4.")) and n.rsplit(".",1)[-1] in ("conv1","conv2","conv3")]
         if layers != expected_layers:
-            raise ValueError("Adaptive scope must be the 27 stage-3/4 main-path convolutions")
-        if settings["targets"] != [1.2, 1.4, 1.6, 1.8, 2.0] or settings["dense_parameters"] != 25557032:
+            raise ValueError("Adaptive scope must include every stage-3/4 main-path convolution")
+        if settings["targets"] != [1.2, 1.4, 1.6, 1.8, 2.0] or settings["dense_parameters"] != reviewed_models[model]:
             raise ValueError("Adaptive targets and dense count must match the reviewed protocol")
         runner._integer(settings["joint_trials"], 1, "adaptive.joint_trials")
         if limits["total_attempts"] != len(cases) + settings["joint_trials"]:

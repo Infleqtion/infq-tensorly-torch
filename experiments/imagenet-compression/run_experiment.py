@@ -70,6 +70,16 @@ def model_spec(model="torchvision.resnet18"):
     return MODEL_SPECS[model]
 
 
+def model_run_tags(config):
+    """Stable catalog tags derived from the configured architecture/checkpoint."""
+    spec = model_spec(config["model"])
+    weights = config["weights"].rsplit(".", 1)[-1]
+    if not weights.startswith("IMAGENET1K_"):
+        raise ValueError("Training-dataset tags require a supported ImageNet-1K checkpoint")
+    return {"model_family": spec["constructor"], "model_weights": weights,
+            "train_dataset": "imagenet1k"}
+
+
 def model_layer_shapes(model="torchvision.resnet18"):
     """Declared Conv2d/Linear inventory in torchvision registration order.
 
@@ -1081,7 +1091,7 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
             if parent.info.experiment_id != experiment_id:
                 raise ValueError("The configured parent run belongs to a different MLflow experiment")
         tags = {"tracking.workspace": tracking["workspace"], "git.branch": revision["branch"],
-                "git.commit": revision["commit"]}
+                "git.commit": revision["commit"], **model_run_tags(config)}
         run_options = {"parent_run_id": tracking["parent_run_id"]} if "parent_run_id" in tracking else {}
         with mlflow.start_run(experiment_id=experiment_id, run_name=tracking["run_name"],
                               tags=tags, **run_options) as run:
