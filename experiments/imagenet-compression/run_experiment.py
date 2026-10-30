@@ -56,6 +56,8 @@ MODEL_SPECS = {
     "torchvision.wide_resnet101_2": {
         "label": "Wide ResNet101-2", "constructor": "wide_resnet101_2",
         "weights": "Wide_ResNet101_2_Weights.IMAGENET1K_V1",
+        "weight_versions": ("Wide_ResNet101_2_Weights.IMAGENET1K_V1",
+                            "Wide_ResNet101_2_Weights.IMAGENET1K_V2"),
         "blocks": (3, 4, 23, 3), "expansion": 4, "width_multiplier": 2,
         "classifier_input_modes": (8, 16, 16),
     },
@@ -101,8 +103,9 @@ def selected_weights(config=None):
     name = config["model"] if config is not None else "torchvision.resnet18"
     spec = model_spec(name)
     identifier = config["weights"] if config is not None else spec["weights"]
-    if identifier != spec["weights"]:
-        raise ValueError(f"{name} requires {spec['weights']}")
+    allowed = spec.get("weight_versions", (spec["weights"],))
+    if identifier not in allowed:
+        raise ValueError(f"{name} requires {' or '.join(allowed)}")
     enum, member = identifier.split(".")
     return getattr(getattr(models, enum), member)
 
@@ -170,8 +173,9 @@ def load_config(path):
     config = yaml.load(original, Loader=UniqueSafeLoader)
     _keys(config, ("model", "weights", "data", "runtime", "timing", "tracking", "output_root"), ("compression", "cache"), "configuration")
     spec = model_spec(config["model"])
-    if config["weights"] != spec["weights"]:
-        raise ValueError(f"{config['model']} requires {spec['weights']}")
+    allowed = spec.get("weight_versions", (spec["weights"],))
+    if config["weights"] not in allowed:
+        raise ValueError(f"{config['model']} requires {' or '.join(allowed)}")
     _keys(config["data"], ("raw_dir", "manifest"), (), "data")
     for key in ("raw_dir", "manifest"):
         config["data"][key] = str(experiment_path(config["data"][key]))
