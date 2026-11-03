@@ -433,12 +433,12 @@ def execution(config_file, images, tmp_path, monkeypatch, request, tracking, exe
     monkeypatch.setenv("TORCH_HOME", str(tmp_path / "conflicting-cache"))
     hub = Path(effective["cache"]["torch_home"]) / "hub"
     weight_path = hub / "checkpoints/resnet18-f37072fd.pth"
-    def weights():
+    def weights(config=None):
         assert Path(torch.hub.get_dir()) == hub  # Configure before preflight.
         return weight_path, {"identifier": "tiny fixture", "checkpoint_path": str(weight_path)}
     monkeypatch.setattr(runner, "cached_weights", weights)
 
-    def load(path, device):
+    def load(path, device, config=None):
         assert path == weight_path and Path(torch.hub.get_dir()) == hub
         events.append("load baseline")
         return baseline.to(device), ToTensor()
@@ -453,6 +453,41 @@ def execution(config_file, images, tmp_path, monkeypatch, request, tracking, exe
 
     monkeypatch.setattr(tltorch, "compress_model", convert_once)
     return effective, original, baseline, events
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_wide_configuration_reaches_loader_and_tracking(execution, tracking, monkeypatch, compressed):
+    config, original, _, _ = execution
+    requested = yaml.safe_load(original)
+    requested.update(model="torchvision.wide_resnet101_2",
+                     weights="Wide_ResNet101_2_Weights.IMAGENET1K_V1")
+    if not compressed:
+        requested["compression"] = None
+    selected = runner.EXPERIMENT_DIR / "configs/test.yaml"
+    selected.write_text(yaml.safe_dump(requested))
+    config, original = runner.load_config(selected)
+    cached, load = runner.cached_weights, runner.load_cached_baseline
+    seen = []
+
+    def check_weights(actual):
+        assert actual == config
+        seen.append("weights")
+        return cached(actual)
+
+    def check_loader(path, device, actual):
+        assert actual == config
+        seen.append("loader")
+        return load(path, device, actual)
+
+    monkeypatch.setattr(runner, "cached_weights", check_weights)
+    monkeypatch.setattr(runner, "load_cached_baseline", check_loader)
+    output = runner.run_experiment(config, original, config_path=selected)
+    assert seen == ["weights", "loader"]
+    assert tracking.model_params["model"] == requested["model"]
+    assert tracking.model_params["weights"] == requested["weights"]
+    provenance = json.loads((output / "provenance.json").read_text())
+    assert provenance["model"] == requested["model"]
+    assert json.loads((output / "model_verification.json").read_text())["passed"]
 
 
 @pytest.mark.parametrize("execution", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
@@ -551,11 +586,12 @@ def test_complete_execution_tracks_and_measures_one_model(execution, capsys, mon
     assert runner.model_fingerprint(baseline) == fingerprint
     run_parameters, model_parameters = runner.requested_parameters(config)
     assert client.params == run_parameters and client.model_params == model_parameters
-    assert not client.params.keys() & client.model_params.keys()
+    assert client.params.keys() & client.model_params.keys() <= {"compression.layer_compression_ratio"}
     assert provenance["seeds"]["timing"] == config["timing"]["seed"]
     assert json.loads(client.uploads["effective_config.json"])["runtime"]["workers"] == config["runtime"]["workers"]
     absolute = ("top1_percent", "top5_percent", "cross_entropy_mean", "parameter_count",
-                "parameter_bytes", "latency_median_ms", "latency_p25_ms", "latency_p75_ms")
+                "parameter_bytes", "total_compression_factor", "latency_median_ms",
+                "latency_p25_ms", "latency_p75_ms")
     measurements = json.loads(client.uploads["measurements.json"])
     # Conv: 2*3 + 2; linear: 6*32 + 6. The nonpersistent float32 buffer adds 4 bytes.
     original_storage = {"parameter_count": 206, "parameter_bytes": 824, "buffer_bytes": 4}
@@ -564,13 +600,17 @@ def test_complete_execution_tracks_and_measures_one_model(execution, capsys, mon
         assert measurements["storage"] == report["model"]["compressed"]
         assert report["model"]["original"] == original_storage
         assert all(set(entry["weight_error"]) == {"absolute", "relative"} for entry in report["replacements"])
+        assert measurements["total_compression_factor"] == 206 / measurements["storage"]["parameter_count"]
     else:
         assert "compression_report.json" not in client.uploads
         assert measurements["storage"] == original_storage
+        assert measurements["total_compression_factor"] == 1.0
         assert client.model_params == {"model": config["model"], "weights": config["weights"],
                                        "compression.weight_fraction": "1.0"}
     if compression == "uniform-Tucker":
         assert client.model_params["compression.weight_fraction"] == "0.5"
+        assert client.model_params["compression.layer_compression_ratio"] == "0.5"
+        assert client.params["compression.layer_compression_ratio"] == "0.5"
         assert "compression.weight_fraction" not in client.params
     row, = csv.DictReader(client.uploads["results.csv"].decode().splitlines())
     assert measurements["variant"] == row["variant"] == ("compressed" if compressed else "dense")
@@ -580,6 +620,8 @@ def test_complete_execution_tracks_and_measures_one_model(execution, capsys, mon
             value = measurements["latency"][key.removeprefix("latency_")]
         elif key in ("parameter_count", "parameter_bytes"):
             value = measurements["storage"][key]
+        elif key == "total_compression_factor":
+            value = measurements[key]
         else:
             value = measurements["accuracy"][key]
         if key.startswith("latency_"):
@@ -597,7 +639,7 @@ def test_complete_execution_tracks_and_measures_one_model(execution, capsys, mon
     else:
         assert "conversion_seconds" not in measurements and "conversion_seconds" not in row
     assert client.metrics == expected_metrics and client.metric_models == expected_owners
-    assert len(client.metrics) == (9 if compressed else 8)
+    assert len(client.metrics) == (10 if compressed else 9)
     accuracy = measurements["accuracy"]
     assert accuracy["examples"] == 4
     for key in ("examples", "top1_correct", "top5_correct", "macro_precision", "macro_recall", "macro_f1", "macro_classes"):
@@ -608,6 +650,7 @@ def test_complete_execution_tracks_and_measures_one_model(execution, capsys, mon
     assert "models" not in measurements
     assert not any("change_pp" in key for key in row)
     assert "Δ" not in client.uploads["report.md"].decode()
+    assert f"{measurements['total_compression_factor']:.3f}" in client.uploads["report.md"].decode()
     assert (output / "original_config.yaml").read_bytes() == original
     assert (output / "evaluation_manifest.json").read_bytes() == Path(config["data"]["manifest"]).read_bytes()
     with zipfile.ZipFile(output / "source.zip") as archive:
@@ -1159,10 +1202,11 @@ with patch("socket.socket.connect", side_effect=AssertionError("Temporary local 
             assert record.params == {"model": config["model"], "weights": config["weights"],
                                      "compression.weight_fraction": "1.0"}
         assert client.get_run(run.info.run_id).data.params == run_parameters
-        assert not run_parameters.keys() & record.params.keys()
+        assert run_parameters.keys() & record.params.keys() <= {"compression.layer_compression_ratio"}
 
         absolute = ("top1_percent", "top5_percent", "cross_entropy_mean", "parameter_count",
-                    "parameter_bytes", "latency_median_ms", "latency_p25_ms", "latency_p75_ms")
+                    "parameter_bytes", "total_compression_factor", "latency_median_ms",
+                    "latency_p25_ms", "latency_p75_ms")
         row = {key: index + 1 for index, key in enumerate(absolute)}
         expected_model_metrics = {key: float(value) for key, value in row.items()}
         expected_metrics = dict(expected_model_metrics)
@@ -1277,7 +1321,7 @@ def test_failed_execution_never_publishes_success_receipt(execution, monkeypatch
     config, _, _, events = execution
     tracking.fail = failure
     if failure == "preflight":
-        def missing_weights():
+        def missing_weights(config=None):
             raise FileNotFoundError("missing cached weights")
         monkeypatch.setattr(runner, "cached_weights", missing_weights)
     elif failure == "workspace":
@@ -1379,9 +1423,9 @@ def test_extra_configuration_changed_during_preflight_prevents_snapshot(executio
     extra = runner.EXPERIMENT_DIR / "configs/study.yaml"
     extra.write_text("study: original\n")
     weights = runner.cached_weights
-    def change_extra():
+    def change_extra(config=None):
         extra.write_text("study: changed before snapshot\n")
-        return weights()
+        return weights(config)
     monkeypatch.setattr(runner, "cached_weights", change_extra)
     before = runner.git("rev-parse", "HEAD")
     status_path = tmp_path / "runner_status.json"
@@ -1492,7 +1536,7 @@ raise SystemExit(code)
     assert code == (0 if late_failure is None else 1), (work / "runner.stderr").read_text()
     metadata = controller.read_json(work / "preflight.json")
     context = {"base": metadata["base"], "path": Path(metadata["study"]),
-               "base_path": Path(metadata["template"])}
+               "base_path": Path(metadata["template"]), "definition": {"mode": "individual_pilot"}}
     selected = experiment / "configs/test.yaml"
     monkeypatch.setattr(runner, "REPOSITORY_ROOT", root)
     monkeypatch.setattr(runner, "EXPERIMENT_DIR", experiment)
@@ -1519,6 +1563,7 @@ raise SystemExit(code)
     measurements = controller.read_json(output / "measurements.json")
     assert measurements["accuracy"]["top1_percent"] == 100 / 3
     assert measurements["storage"]["parameter_count"] == (206 if variant == "dense" else 93)
+    assert measurements["total_compression_factor"] == (1.0 if variant == "dense" else 206 / 93)
     events = controller.read_json(work / "tracking-events.json")
     assert "reload model" in events and "all artifacts" in events
     if late_failure is not None:
@@ -1606,9 +1651,25 @@ def test_requested_weight_fraction_is_derived_and_model_only(config_file, ranks,
     run_params, model_params = runner.requested_parameters(effective)
     assert "compression.weight_fraction" not in run_params
     assert model_params.get("compression.weight_fraction") == expected
+    assert run_params.get("compression.layer_compression_ratio") == expected
+    assert model_params.get("compression.layer_compression_ratio") == (expected if ranks is not None else None)
     if expected is None:
         assert "compression.weight_fraction" not in model_params
+        assert "compression.layer_compression_ratio" not in model_params
     if ranks is not None:
         for name, method, rank in zip(("conv1", "fc"), methods, ranks):
             assert model_params[f"compression.{name}.factorization"] == method
             assert model_params[f"compression.{name}.rank"] == (rank if isinstance(rank, str) else json.dumps(rank))
+
+
+@pytest.mark.parametrize("fraction", [0.90, 0.75, 0.50, 0.25, 0.10, 0.05, 0.01, 0.005])
+def test_fc_sweep_ratio_is_a_run_parameter(config_file, fraction):
+    path, config = config_file
+    config["compression"]["layers"] = {"fc": {"factorization": "BlockTT", "rank": fraction,
+                                            "in_tensorized_features": [8, 8, 8],
+                                            "out_tensorized_features": [10, 10, 10]}}
+    path.write_text(yaml.safe_dump(config))
+    effective, _ = runner.load_config(path)
+    run_params, model_params = runner.requested_parameters(effective)
+    assert run_params["compression.layer_compression_ratio"] == json.dumps(fraction)
+    assert model_params["compression.layer_compression_ratio"] == json.dumps(fraction)

@@ -1,6 +1,6 @@
 # ImageNet model compression
 
-`run_experiment.py` evaluates exactly one configured ResNet-18 model per execution:
+`run_experiment.py` evaluates exactly one configured ResNet-18 or Wide ResNet101-2 model per execution:
 the dense pretrained model, or a compressed copy initialized from those weights.
 It evaluates and times that model once, verifies its saved checkpoint and MLflow
 package, and uploads the results to one run. Compare separate dense and compressed
@@ -8,6 +8,156 @@ runs in the same MLflow experiment using matching manifests and execution settin
 Normal execution does not train, fine-tune, search, compile, or generate splits.
 Preparation is a separate explicit action. The notebooks and optional comparison
 workflows remain available alongside this script.
+
+## TT-only screening and subset study
+
+The separate parent
+[`wide-resnet101-2-tt-sensitivity-subsets-v1`](http://127.0.0.1:9361/#/experiments/1/runs/e1aa8be0885542928028b3ac7d167825?workspace=quirc)
+contains a fresh dense baseline and TT-only compression trials. The previous
+Tucker/TT pilot stays under its original parent. The base configuration is
+[`wide_resnet101_2_tt_dense.yaml`](configs/wide_resnet101_2_tt_dense.yaml), with
+the same ImageNet-1K V1 checkpoint, ImageNetV2 exploration images, preprocessing,
+seeds, float32 precision, GPU 0, and timing settings.
+
+Phase 1 uses [`wide_resnet101_2_tt_screen.yaml`](configs/studies/wide_resnet101_2_tt_screen.yaml):
+one fresh dense baseline, then each of the 23 `layer3.*.conv2` and three
+`layer4.*.conv2` convolutions individually at retained-weight targets 0.50 and
+0.25. All 53 cases are fixed before execution. The `individual_tt_sweep` mode
+permits only Dense/TT convolutions, requires a shared parent at execution, and
+checks that the attempt limit exactly covers the queue. The limits are one
+worker, 1,200 seconds per trial, a persistent 12-hour deadline, five consecutive
+candidate failures, and a 120-second shutdown allowance. No fine-tuning occurs.
+
+After reviewing screening results, choose four layers with favorable measured
+accuracy/storage trade-offs covering both stages. Phase 2 uses `tt_subset_sweep`
+with `include_dense: false` to test all 15 nonempty subsets at targets 0.75, 0.50,
+and 0.25 under the same parent (45 cases before removing overlaps). This mode
+supports a declared set of up to six convolutional layers and derives subset
+masks from that ordered list. Historical ResNet18 subset behavior stays fixed.
+The fresh baseline supplies the one-point top-1 loss threshold. Selection and
+combined replacements are reviewed after screening, rather than automatically
+assuming that independently tolerant layers remain tolerant together.
+
+Screening can run independently of the chat in detached tmux session
+`wide-resnet101-2-tt-screen-v1`. Its controller log, wrapper, and `async_status.json`
+live under `~/.local/state/tltorch-model-compression/optuna/wide-resnet101-2-tt-screen-v1/`;
+per-trial receipts and logs remain under `attempts/`. Cheetah must remain running.
+The wrapper records completion/failure and the controller exit code; phase 2
+starts after the screening results have been reviewed. Gracefully stop the
+background controller with:
+
+```bash
+tmux send-keys -t wide-resnet101-2-tt-screen-v1 C-c
+```
+
+Resume compatible interrupted state using the same study YAML with `--resume`;
+retain the original deadline, sampler, and verified completed trials. Changes to
+execution code or study inputs while the queue is active can make resume
+incompatible. Dry-run inspection does not start tmux or create study state:
+
+```bash
+uv run --no-sync python experiments/imagenet-compression/optuna_controller.py \
+  --study experiments/imagenet-compression/configs/studies/wide_resnet101_2_tt_screen.yaml --dry-run
+```
+
+## Wide ResNet101-2 individual-layer pilot
+
+The runner supports `torchvision.wide_resnet101_2` with the explicit
+`Wide_ResNet101_2_Weights.IMAGENET1K_V1` checkpoint, as well as the existing
+ResNet18/V1 pair. Both are trained on ImageNet-1K; evaluation uses the same existing
+ImageNetV2 exploration manifest. Checkpoint version V1 is independent of the
+evaluation dataset's name. Preprocessing comes from the selected checkpoint enum.
+The historical notebooks and ResNet18 uniform/subset sweeps retain their original
+architecture. Wide ResNet uses the individual-pilot controller mode.
+
+New execution configurations are
+[`wide_resnet101_2_exploration_dense.yaml`](configs/wide_resnet101_2_exploration_dense.yaml)
+and [`wide_resnet101_2_exploration_tt.yaml`](configs/wide_resnet101_2_exploration_tt.yaml).
+The latter converts only `layer4.0.conv2` with TT at target 0.75. Both retain
+float32, batch size 16, `cuda:0`, seeds, timing, tracking, and data settings from
+the ResNet18 examples. Verify the selected GPU before execution.
+
+[`studies/wide_resnet101_2_pilot.yaml`](configs/studies/wide_resnet101_2_pilot.yaml)
+queues exactly 25 cases: one dense baseline and one replacement at a time for
+`layer1.0.conv2`, `layer2.0.conv2`, `layer3.0.conv2`, and `layer4.0.conv2`, each with
+Tucker and TT at 0.90, 0.75, and 0.50 requested weight-storage fractions. CP and
+linear methods are legal controller choices but are never queued by this study.
+Every candidate loads the original checkpoint independently; no fine-tuning occurs.
+The first block of each stage is a representative sample, not an exhaustive
+sensitivity study. Compare actual storage and top-1 accuracy with the dense run on
+the same manifest; requested fractions do not describe whole-model savings.
+
+The pilot has separate study/configuration/state paths, one worker, a maximum of
+25 attempts, 1,200 seconds per attempt, a persistent 12-hour deadline, and the
+existing two-consecutive-candidate-failure limit and 120-second shutdown bound.
+These are initial limits, not measured completion-time estimates for this model.
+For an eventual classifier experiment, input tensorization must multiply to 2048
+and output tensorization to 1000 with equal numbers of modes; `(8,16,16)` /
+`(10,10,10)` is the initial default. Architecture inventories and rank diagnostics
+are model-specific without importing PyTorch during dry runs.
+
+Inspect without loading weights, creating state, or contacting MLflow:
+
+```bash
+uv run --no-sync python experiments/imagenet-compression/run_experiment.py \
+  --config experiments/imagenet-compression/configs/wide_resnet101_2_exploration_tt.yaml --dry-run
+uv run --no-sync python experiments/imagenet-compression/optuna_controller.py \
+  --study experiments/imagenet-compression/configs/studies/wide_resnet101_2_pilot.yaml --dry-run
+```
+
+Execution requires the pretrained checkpoint at the configured cache's
+`hub/checkpoints/wide_resnet101_2-32ee1156.pth`. The runner and controller validate
+its published SHA-256 prefix and never download it automatically. To explicitly
+prepare that checkpoint in the maintained cache (no model construction or MLflow):
+
+```bash
+uv run --no-sync python - <<'PY'
+from pathlib import Path
+import torch
+from torchvision.models import Wide_ResNet101_2_Weights
+torch.hub.set_dir(str(Path("~/.cache/tltorch-model-compression/torch/hub").expanduser()))
+Wide_ResNet101_2_Weights.IMAGENET1K_V1.get_state_dict(progress=True, check_hash=True)
+PY
+```
+
+After checking cache, data, tracking access, GPU availability and the study budget,
+omit `--dry-run` to launch the pilot. To run the dense baseline first and pause
+before conversions, use `--max-new-trials 1`; continue with `--resume` within the
+original deadline.
+
+The dense baseline and all 24 compressed cases completed on Cheetah on October 28,
+2026. The baseline is run `871701786afc440ca26c13116e81647d`. Since it was evaluated
+before parent grouping was requested, its MLflow parent tag was added afterward;
+its original measurement artifacts remain intact. To preserve its frozen Optuna
+contract, the 24 compressed cases ran as the separate continuation
+[`wide_resnet101_2_compression.yaml`](configs/studies/wide_resnet101_2_compression.yaml),
+using [`wide_resnet101_2_grouped_dense.yaml`](configs/wide_resnet101_2_grouped_dense.yaml).
+The continuation retained the original deadline; the old ungrouped queue is
+explicitly stopped to prevent duplicate launches. It finished all 24 cases without
+failures, and every child passed model/artifact verification.
+
+All 25 runs were verified as FINISHED children of
+[one parent in quirc/model-compression](http://127.0.0.1:9361/#/experiments/1/runs/bcb76ec0773945b997d1992ba02bfeda?workspace=quirc),
+which is also FINISHED. The comparison CSV/JSON and grouping verification are
+logged on that parent under `comparison/`. The standalone TT example selects the
+same parent; derive subsequent manual candidates from the grouped base.
+
+On the 1,000 exploration images, the dense baseline scored 66.1% top-1. The 24
+compressed results ranged from 65.5% to 66.4%, all within the one-percentage-point
+loss budget. The smallest model within that budget used Tucker on
+`layer4.0.conv2` at target 0.50: actual ranks `(619,619,3,3)`, 49.97% of that layer's
+original parameters retained, 65.6% top-1, and 122,165,691 whole-model parameters
+(466.03 MiB), saving 3.72% against the 126,886,696-parameter dense baseline
+(484.03 MiB). This is an individual-layer comparison on the exploration partition;
+combined replacements and confirmation-partition accuracy remain unmeasured.
+
+A synthetic float32 CUDA check passed on Cheetah's RTX 6000 Ada GPU 1 with random
+Wide ResNet101-2 weights, batch size 16, and target 0.75: TT and Tucker on
+`layer4.0.conv2`, plus BlockTT on `fc`. Each preserved the source model and passed
+the runner's checkpoint reload verification. Tucker used two fitting iterations
+for this bounded check; the pilot requests up to 25. The largest measured PyTorch
+allocation was 4,368 MiB. This verifies these conversion/forward/serialization
+paths, not pretrained accuracy, all storage targets, or recovery-training memory.
 
 The [experiment plan](Model-Compression-Experiment-Plan.md) describes the research
 stages, prepared partitions, implemented measurements, and remaining work before
@@ -687,6 +837,39 @@ provenance, not current path defaults. This refactor makes no new accuracy or
 performance claim.
 
 ## Serial Optuna pilot
+
+### Layer4 TT subset study (prepared, not launched)
+
+`configs/studies/resnet18_layer4_tt_subsets.yaml` defines one dense baseline and
+all 15 nonempty subsets of `layer4.0.conv1`, `layer4.0.conv2`,
+`layer4.1.conv1`, and `layer4.1.conv2`. Each selected layer in a trial receives
+the same TT weight-storage target. The eight targets are `0.005`, `0.05`, `0.1`,
+`0.25`, `0.5`, `0.75`, `0.9`, and `1.0`, for 121 queued Optuna trials in total.
+The downsample path, classifier, and earlier stages stay dense. Targets apply to
+each selected convolution's weight, and actual parameter counts are measured.
+The objective pair is top-1 accuracy (maximize) and whole-model parameter count
+(minimize), on the existing exploration manifest. Optuna stores and tracks every
+fixed request; its sampler does not choose extra candidates after the queue ends.
+
+Dry-run validation creates no state, run, or output:
+
+```bash
+uv run --no-sync python experiments/imagenet-compression/optuna_controller.py \
+  --study experiments/imagenet-compression/configs/studies/resnet18_layer4_tt_subsets.yaml --dry-run
+```
+
+After review, `--max-new-trials 1` executes only the next queued case. The first
+case is the dense baseline. Continue the original queue with `--resume`, optionally
+using the same limit for another bounded step. The deadline starts at the first
+real launch and is not reset by resume.
+
+The study names its active parent run in the template's MLflow experiment and
+workspace. The runner checks that parent exists in the same experiment before
+starting each child, and MLflow records the `mlflow.parentRunId` relationship.
+The study currently allows one serial worker, 1,200 seconds per child, and a
+72-hour deadline from its first launch. Running the whole queue could require
+over 40 hours at the per-trial limit, plus preparation and overhead. Those limits
+and the trial launch should be reviewed before starting computation on Cheetah.
 
 The optional controller chooses configurations and supervises the existing runner.
 Each child still evaluates one model and owns its MLflow run and LoggedModel. The

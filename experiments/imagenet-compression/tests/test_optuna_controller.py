@@ -139,6 +139,54 @@ def test_eight_pilot_configs_keep_fixed_science_and_explicit_conditional_paramet
     assert controller.canonical({"rank": 1}) != controller.canonical({"rank": 1.0})
 
 
+def test_layer4_tt_subset_queue_and_parent_tracking(tmp_path, execution_repo, monkeypatch):
+    root, experiment = execution_repo
+    source = runner.EXPERIMENT_DIR
+    definition = yaml.safe_load((source / "configs/studies/resnet18_layer4_tt_subsets.yaml").read_text())
+    base = yaml.safe_load((source / "configs/resnet18_exploration_dense.yaml").read_text())
+    base["runtime"]["device"] = "cpu"
+    (experiment / "configs/base.yaml").write_text(yaml.safe_dump(base, sort_keys=False))
+    definition["base_config"] = "configs/base.yaml"
+    definition["state_dir"] = str(tmp_path / "state")
+    definition["parent_run_id"] = "a" * 32
+    study_path = experiment / "configs/study.yaml"
+    study_path.write_text(yaml.safe_dump(definition, sort_keys=False))
+    monkeypatch.setattr(runner, "REPOSITORY_ROOT", root)
+    monkeypatch.setattr(runner, "EXPERIMENT_DIR", experiment)
+    context = controller.load_study(study_path)
+    cases = controller.tt_subset_cases(definition["storage_targets"])
+    assert len(cases) == 121 and cases[0] == {"subset_mask": 0}
+    assert len({controller.canonical(case) for case in cases}) == 121
+
+    class FixedTrial:
+        def __init__(self, params):
+            self.params = params
+
+        def suggest_categorical(self, name, choices):
+            assert self.params[name] in choices
+            return self.params[name]
+
+    for case in cases:
+        params = controller.pilot_parameters(definition, case)
+        layers = controller.suggest_layers(FixedTrial(params), definition)
+        config = yaml.safe_load(controller.render_config(context, layers, "trial"))
+        assert config["tracking"]["parent_run_id"] == "a" * 32
+        assert list(layers) == [name for index, name in enumerate(controller.LAYER4_TT_LAYERS)
+                                if case["subset_mask"] & (1 << index)]
+        assert all(options == {"factorization": "TT", "rank": case["storage_target"]}
+                   for options in layers.values())
+        if case["subset_mask"] == 0:
+            assert config["compression"] is None
+        else:
+            assert config["compression"]["layers"] == layers
+
+    definition["parent_run_id"] = None
+    study_path.write_text(yaml.safe_dump(definition, sort_keys=False))
+    context = controller.load_study(study_path)
+    with pytest.raises(ValueError, match="parent_run_id"):
+        controller.run_controller(context)
+
+
 def test_rendered_options_agree_with_existing_public_validator(study_context):
     from tltorch.utils.model_compression import _normalize_decomposition_kwargs
     definition = study_context["definition"]
@@ -597,7 +645,7 @@ def test_compatibility_hashes_synthetic_inputs_without_model_loading_or_cache_mu
                                                    "sha256": controller.digest(image.read_bytes())}]})
     checkpoint = tmp_path / "synthetic-checkpoint"
     checkpoint.write_bytes(b"not loaded")
-    monkeypatch.setattr(runner, "cached_weights", lambda: (checkpoint, {
+    monkeypatch.setattr(runner, "cached_weights", lambda config=None: (checkpoint, {
         "checkpoint_path": str(checkpoint), "sha256": runner.file_sha256(checkpoint)}))
     monkeypatch.setattr(runner, "load_cached_baseline", lambda *args: pytest.fail("A model was loaded"))
     previous_hub = torch.hub._hub_dir
@@ -664,7 +712,7 @@ def test_termination_signal_stops_controller_and_owned_runner(study_context, tmp
             return {'source_files_sha256': controller.execution_identity(context),
                     'definition': context['definition'], 'fixed_config': context['base']}
         controller.compatibility = compatible
-        controller.rank_signature = lambda layers: None
+        controller.rank_signature = lambda *args: None
         def cleanup(*args):
             if not TRACKING_CONFIRMED:
                 raise OSError('Isolated tracking finalization unavailable')
@@ -1001,6 +1049,24 @@ def test_uniform_tucker_resumes_remaining_queue_without_extending_budget(uniform
     assert controller.run_controller(context) == result and calls == list(range(5))
     assert inputs.git(runner.REPOSITORY_ROOT, "show", ":unrelated.txt") == b"unrelated staged\n"
     assert unrelated.read_text() == "unrelated working\n"
+
+
+def test_controller_can_stop_after_one_new_trial_and_resume(uniform_context, monkeypatch):
+    context, calls = uniform_context, []
+    monkeypatch.setattr(controller, "compatibility", contract_for)
+
+    def execute(context, record, seconds, *, termination=None):
+        calls.append(record["trial_number"])
+        return fake_success(context, record, seconds)
+
+    monkeypatch.setattr(controller, "supervise", execute)
+    first = controller.run_controller(context, max_new_trials=1)
+    assert first["asked"] == 1 and calls == [0]
+    second = controller.run_controller(context, max_new_trials=1)
+    assert second["asked"] == 2 and calls == [0, 1]
+    study, _ = controller.open_study(context, contract_for(context))
+    assert len(study.trials) == 5
+    assert sum(t.state == optuna.trial.TrialState.WAITING for t in study.trials) == 3
 
 
 def test_uniform_tucker_candidate_failures_keep_original_stopping_limit(uniform_context, monkeypatch):
