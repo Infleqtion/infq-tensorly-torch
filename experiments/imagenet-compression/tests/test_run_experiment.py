@@ -49,7 +49,7 @@ def test_config_keeps_rank_types_and_uses_experiment_paths(config_file, tmp_path
     assert original == path.read_bytes()
     assert type(effective["compression"]["layers"]["fc"]["rank"]) is int
     assert type(effective["compression"]["layers"]["layer4.0.conv2"]["rank"]) is float
-    assert effective["data"]["raw_dir"] == str(runner.EXPERIMENT_DIR / "data/raw/imagenetv2")
+    assert effective["data"]["raw_dir"] == str((runner.EXPERIMENT_DIR / "data/raw/imagenetv2").resolve())
     assert effective["output_root"] == str(runner.EXPERIMENT_DIR / "results/runs")
 
 
@@ -566,7 +566,9 @@ def test_complete_execution_tracks_and_measures_one_model(execution, capsys, mon
     source = json.loads(client.uploads["source.json"])
     assert client.tags == {"tracking.workspace": "quirc",
                            "git.branch": runner.git("branch", "--show-current").strip(),
-                           "git.commit": runner.git("rev-parse", "HEAD").strip()}
+                           "git.commit": runner.git("rev-parse", "HEAD").strip(),
+                           "model_family": "resnet18", "model_weights": "IMAGENET1K_V1",
+                           "train_dataset": "imagenet1k"}
     assert source["working_tree_status"] == runner.git("status", "--short", "--untracked-files=all")
     provenance = json.loads(client.uploads["provenance.json"])
     assert provenance["git"]["working_tree_status"] == source["working_tree_status"]
@@ -1305,7 +1307,10 @@ def test_optional_receipt_and_extra_configurations_complete_after_run_exit(execu
     assert tracking.run_count == tracking.model_count == 1 and events[-1] == "FINISHED"
     assert set(tracking.params) == {"device", "dtype", "evaluation.batch_size", "runtime.threads",
                                     "seed", "timing.input_shape", "timing.repeats", "timing.warmup"}
-    assert set(tracking.tags) == {"tracking.workspace", "git.branch", "git.commit"}
+    assert set(tracking.tags) == {"tracking.workspace", "git.branch", "git.commit",
+                                  "model_family", "model_weights", "train_dataset"}
+    assert {k: tracking.tags[k] for k in ("model_family", "model_weights", "train_dataset")} == {
+        "model_family": "resnet18", "model_weights": "IMAGENET1K_V1", "train_dataset": "imagenet1k"}
 
 
 @pytest.mark.parametrize("failure,phase", [

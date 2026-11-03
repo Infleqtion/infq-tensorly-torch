@@ -47,9 +47,17 @@ MODEL_SPECS = {
         "blocks": (2, 2, 2, 2), "expansion": 1, "width_multiplier": 1,
         "classifier_input_modes": (8, 8, 8),
     },
+    "torchvision.resnet50": {
+        "label": "ResNet50 V2", "constructor": "resnet50",
+        "weights": "ResNet50_Weights.IMAGENET1K_V2",
+        "blocks": (3, 4, 6, 3), "expansion": 4, "width_multiplier": 1,
+        "classifier_input_modes": (8, 16, 16),
+    },
     "torchvision.wide_resnet101_2": {
         "label": "Wide ResNet101-2", "constructor": "wide_resnet101_2",
         "weights": "Wide_ResNet101_2_Weights.IMAGENET1K_V1",
+        "weight_versions": ("Wide_ResNet101_2_Weights.IMAGENET1K_V1",
+                            "Wide_ResNet101_2_Weights.IMAGENET1K_V2"),
         "blocks": (3, 4, 23, 3), "expansion": 4, "width_multiplier": 2,
         "classifier_input_modes": (8, 16, 16),
     },
@@ -60,6 +68,16 @@ def model_spec(model="torchvision.resnet18"):
     if not isinstance(model, str) or model not in MODEL_SPECS:
         raise ValueError(f"Unsupported model; choose one of {list(MODEL_SPECS)}")
     return MODEL_SPECS[model]
+
+
+def model_run_tags(config):
+    """Stable catalog tags derived from the configured architecture/checkpoint."""
+    spec = model_spec(config["model"])
+    weights = config["weights"].rsplit(".", 1)[-1]
+    if not weights.startswith("IMAGENET1K_"):
+        raise ValueError("Training-dataset tags require a supported ImageNet-1K checkpoint")
+    return {"model_family": spec["constructor"], "model_weights": weights,
+            "train_dataset": "imagenet1k"}
 
 
 def model_layer_shapes(model="torchvision.resnet18"):
@@ -95,8 +113,9 @@ def selected_weights(config=None):
     name = config["model"] if config is not None else "torchvision.resnet18"
     spec = model_spec(name)
     identifier = config["weights"] if config is not None else spec["weights"]
-    if identifier != spec["weights"]:
-        raise ValueError(f"{name} requires {spec['weights']}")
+    allowed = spec.get("weight_versions", (spec["weights"],))
+    if identifier not in allowed:
+        raise ValueError(f"{name} requires {' or '.join(allowed)}")
     enum, member = identifier.split(".")
     return getattr(getattr(models, enum), member)
 
@@ -164,8 +183,9 @@ def load_config(path):
     config = yaml.load(original, Loader=UniqueSafeLoader)
     _keys(config, ("model", "weights", "data", "runtime", "timing", "tracking", "output_root"), ("compression", "cache"), "configuration")
     spec = model_spec(config["model"])
-    if config["weights"] != spec["weights"]:
-        raise ValueError(f"{config['model']} requires {spec['weights']}")
+    allowed = spec.get("weight_versions", (spec["weights"],))
+    if config["weights"] not in allowed:
+        raise ValueError(f"{config['model']} requires {' or '.join(allowed)}")
     _keys(config["data"], ("raw_dir", "manifest"), (), "data")
     for key in ("raw_dir", "manifest"):
         config["data"][key] = str(experiment_path(config["data"][key]))
@@ -1071,7 +1091,7 @@ def run_experiment(config, original_config, *, config_path, provenance_configs=N
             if parent.info.experiment_id != experiment_id:
                 raise ValueError("The configured parent run belongs to a different MLflow experiment")
         tags = {"tracking.workspace": tracking["workspace"], "git.branch": revision["branch"],
-                "git.commit": revision["commit"]}
+                "git.commit": revision["commit"], **model_run_tags(config)}
         run_options = {"parent_run_id": tracking["parent_run_id"]} if "parent_run_id" in tracking else {}
         with mlflow.start_run(experiment_id=experiment_id, run_name=tracking["run_name"],
                               tags=tags, **run_options) as run:
